@@ -1,33 +1,83 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<title>Mute on X · Feed filters</title>
-<link rel="stylesheet" href="filters.css">
-<h1>X feed filters</h1>
-<label><input type="checkbox" id="usOnly" disabled> Hide posts from non-US accounts</label>
-<p>Posts load immediately. A confirmed non-US location for the author or a quoted author hides the whole post.</p>
-<div id="countryOptions" hidden>
-<label><input type="checkbox" id="hideUnverified" disabled> Also hide unverified locations</label>
-<p>Only show posts once X confirms US authors.</p>
-</div>
-<label><input type="checkbox" id="hideNonEnglish" disabled> Hide identifiable non-English text</label>
-<p>Hides posts when X displays a translation, including translated quotes. Also checks post text and author names for non-English writing.</p>
-<label><input type="checkbox" id="hideAllCaps" disabled> Hide posts that open in ALL CAPS</label>
-<p>Checks the first sentence of the post. Author names and quoted posts are skipped.</p>
-<label><input type="checkbox" id="hideRepeatedText" disabled> Hide repeated lines or sentences</label>
-<p>Hides a post when the same substantive line or sentence appears at least three times in its own text.</p>
-<label><input type="checkbox" id="hideAlertHeadlines" disabled> Hide alert-style headlines</label>
-<p>Hides posts starting with 🚨 or a heading such as “BREAKING:” or “JUST IN:”. This can include genuine news.</p>
-<section class="stats" aria-labelledby="statsHeading">
-  <h2 id="statsHeading">Posts blocked</h2>
-  <dl>
-    <div><dt id="sessionLabel">This session</dt><dd id="blockedNow">–</dd></div>
-    <div id="lifetimeStat"><dt>All time</dt><dd id="blockedTotal">–</dd></div>
-  </dl>
-</section>
-<p id="status" role="status"></p>
-<p id="metrics"></p>
-<button type="button" id="restore" hidden>Show all locations</button>
-<button type="button" id="next" hidden>Check for more posts</button>
-<script src="popup.js"></script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mute on X · Feed filters</title>
+  <link rel="stylesheet" href="filters.css">
+</head>
+<body>
+  <header><img src="icon32.png" alt="" width="28" height="28"><h1>Feed filters</h1></header>
+  <main>
+    <section aria-labelledby="contentHeading">
+      <div class="group-heading"><h2 id="contentHeading">Post content</h2><span title="Each identified post counts once, under the first rule that hid it.">This session</span></div>
+      <label class="rule" title="Keep the first source and later shares that add commentary. Hide repeat links and quotes with only a generic reaction.">
+        <input type="checkbox" id="hideRepeatShares" aria-describedby="hideRepeatSharesHelp" disabled>
+        <span>Repeat shares<small>Keep the first share and new commentary.</small></span><span class="number" data-count="hideRepeatShares" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideRepeatSharesHelp">Keep the first source and later shares that add commentary. Hide repeat links and quotes with only a generic reaction.</span>
+      <label class="rule" title="Hide explicit requests such as “Reply YES” or “Repost to prove your loyalty.”">
+        <input type="checkbox" id="hideEngagementBait" aria-describedby="hideEngagementBaitHelp" disabled>
+        <span>Engagement bait</span><span class="number" data-count="hideEngagementBait" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideEngagementBaitHelp">Hide explicit requests such as “Reply YES” or “Repost to prove your loyalty.”</span>
+      <label class="rule" title="Hide vague teasers that require a click or DM to get the answer.">
+        <input type="checkbox" id="hideWithheldPayoff" aria-describedby="hideWithheldPayoffHelp" disabled>
+        <span>Withheld-answer clickbait</span><span class="number" data-count="hideWithheldPayoff" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideWithheldPayoffHelp">Hide vague teasers that require a click or DM to get the answer.</span>
+      <label class="rule" title="Hide posts starting with 🚨, BREAKING: or JUST IN:. This can include genuine news.">
+        <input type="checkbox" id="hideAlertHeadlines" aria-describedby="hideAlertHeadlinesHelp" disabled>
+        <span>Alert-style headlines</span><span class="number" data-count="hideAlertHeadlines" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideAlertHeadlinesHelp">Hide posts starting with 🚨, BREAKING: or JUST IN:. This can include genuine news.</span>
+      <label class="rule" title="Hide posts that repeat the same substantive line or sentence three times.">
+        <input type="checkbox" id="hideRepeatedText" aria-describedby="hideRepeatedTextHelp" disabled>
+        <span>Repeated lines</span><span class="number" data-count="hideRepeatedText" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideRepeatedTextHelp">Hide posts that repeat the same substantive line or sentence three times.</span>
+      <label class="rule" title="Choose excessive formatting or the narrower all-caps opening rule.">
+        <input type="checkbox" id="hideAllCaps" aria-describedby="hideAllCapsHelp" disabled>
+        <span>Shouting or formatting spam</span><span class="number" data-count="hideAllCaps" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideAllCapsHelp">Choose excessive formatting or the narrower all-caps opening rule.</span>
+      <div class="suboption" id="formatOptions">
+        <select id="styleRule" aria-label="Shouting or formatting rule" aria-describedby="styleHelp" disabled>
+          <option value="formatting">Excessive formatting in the post</option>
+          <option value="opening">All-caps opening sentence only</option>
+        </select><span class="sr-only" id="styleHelp"></span>
+      </div>
+    </section>
+    <section aria-labelledby="accountHeading">
+      <div class="group-heading"><h2 id="accountHeading">Location &amp; language</h2></div>
+      <label class="rule" title="Hide identifiable non-English text or translations, including quoted posts.">
+        <input type="checkbox" id="hideNonEnglish" aria-describedby="hideNonEnglishHelp" disabled>
+        <span>Non-English text</span><span class="number" data-count="hideNonEnglish" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideNonEnglishHelp">Hide identifiable non-English text or translations, including quoted posts.</span>
+      <label class="rule" title="Hide posts from authors or quoted authors with a confirmed non-US location.">
+        <input type="checkbox" id="usOnly" aria-describedby="usOnlyHelp" disabled>
+        <span>Non-US accounts</span><span class="number" data-count="usOnly" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="usOnlyHelp">Hide posts from authors or quoted authors with a confirmed non-US location.</span>
+      <div id="countryOptions" hidden>
+      <label class="rule" title="Only show posts once X confirms US authors. Pending lookups do not count as blocks.">
+        <input type="checkbox" id="hideUnverified" aria-describedby="hideUnverifiedHelp" disabled>
+        <span>Also hide unverified locations</span><span class="number" data-count="hideUnverified" aria-label="Blocked this session">–</span>
+      </label>
+      <span class="sr-only" id="hideUnverifiedHelp">Only show posts once X confirms US authors. Pending lookups do not count as blocks.</span>
+      </div>
+    </section>
+    <section class="stats" aria-labelledby="statsHeading">
+      <h2 id="statsHeading">Posts blocked</h2>
+      <dl><div><dt id="sessionLabel">This session</dt><dd id="blockedNow">–</dd></div>
+          <div id="lifetimeStat"><dt>All time</dt><dd id="blockedTotal">–</dd></div></dl>
+    </section>
+    <p id="status" role="status"></p>
+    <details id="diagnostics" hidden><summary>Location checks</summary><p id="metrics"></p></details>
+    <button type="button" id="restore" hidden>Show all locations</button>
+    <button type="button" id="next" hidden>Check for more posts</button>
+  </main>
+  <script src="popup.js"></script>
+</body>
 </html>

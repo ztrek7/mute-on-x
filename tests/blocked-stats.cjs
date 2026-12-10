@@ -27,6 +27,7 @@ module.exports = async function ({source, observer, until, restart}) {
   ]);
   await observer.locator("#hideNonEnglish").check();
   await expectCounts(observer, 3, 3);
+  assert.equal(await observer.locator('[data-count="hideNonEnglish"]').textContent(), "3");
   // Recycle a node in place, and remount a previously hidden post.
   await source.locator("article").first().evaluate(el => {
     el.querySelector("a").href = "/local/status/14";
@@ -53,6 +54,7 @@ module.exports = async function ({source, observer, until, restart}) {
   assert.equal(await badge(observer), "5");
   await until(() => source.locator("article").first().isVisible(), "confirmed US post restored");
   await expectCounts(observer, 7, 7);
+  for (const key of ["usOnly", "hideUnverified"]) assert.equal(await observer.locator('[data-count="' + key + '"]').textContent(), "1");
   await observer.evaluate(() => chrome.storage.local.set({usOnly:false, hideNonEnglish:false}));
   await another.close();
   await source.goto("about:blank");
@@ -155,6 +157,7 @@ module.exports.privateWindow = async function ({source, observer, until}) {
   await cdp.send("Target.closeTarget", {targetId:worker.targetId});
   await until(async () => !(await targets()).some(t => t.targetId === worker.targetId), "private worker stopped");
   assert.equal(await privatePage.evaluate(() => chrome.runtime.sendMessage({type:"private-block-count"})), 2);
+  assert.equal((await privatePage.evaluate(() => chrome.runtime.sendMessage({type:"private-block-stats"}))).categories.hideNonEnglish, 2);
   async function navigate(url) {
     await privatePage.evaluate(({tabId,url}) => chrome.tabs.update(tabId,{url}), {tabId:privateTab,url});
     await until(() => privatePage.evaluate(async tabId =>

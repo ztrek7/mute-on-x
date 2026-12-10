@@ -1,45 +1,65 @@
 // The worker serializes updates so simultaneous tabs share one session count.
 (() => {
   const isPrivate = chrome.extension.inIncognitoContext;
+  const categories = new Set(["usOnly", "hideUnverified", "hideNonEnglish", "hideAllCaps", "hideAlertHeadlines",
+    "hideRepeatedText", "hideEngagementBait", "hideWithheldPayoff", "hideRepeatShares"]);
+  let privateCategories = {};
   let queue = Promise.resolve();
   let savedTotal, lastBadgeCount, database;
 
-  function recordPrivate(ids) {
+  function recordPrivate(ids, reasons) {
     // IndexedDB in the off-the-record profile survives worker suspension and
     // is discarded by the browser when that profile's last window closes.
     database ??= new Promise((resolve, reject) => {
-      const open = indexedDB.open("private-blocked-posts", 1);
-      open.onupgradeneeded = () => open.result.createObjectStore("posts");
+      const open = indexedDB.open("private-blocked-posts", 2);
+      open.onupgradeneeded = event => {
+        const posts = event.oldVersion ? open.transaction.objectStore("posts") : open.result.createObjectStore("posts");
+        posts.createIndex("reason", "reason");
+      };
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => { database = undefined; reject(open.error); };
     });
     return database.then(db => new Promise((resolve, reject) => {
       const tx = db.transaction("posts", ids.length ? "readwrite" : "readonly");
       const posts = tx.objectStore("posts");
-      for (const id of ids) posts.put(1, id);
+      ids.forEach((id, index) => {
+        const add = posts.add({reason: reasons[index]}, id);
+        add.onerror = event => {
+          if (add.error.name === "ConstraintError") event.preventDefault();
+        };
+      });
+      const counts = [...categories].map(key => [key, posts.index("reason").count(key)]);
       const count = posts.count();
-      tx.oncomplete = () => resolve(count.result);
+      tx.oncomplete = () => {
+        privateCategories = Object.fromEntries(counts.map(([key, req]) => [key, req.result]));
+        resolve(count.result);
+      };
       tx.onabort = () => reject(tx.error);
     }));
   }
 
-  async function recordRegular(ids) {
+  async function recordRegular(ids, reasons) {
     const batches = new Map();
-    for (const id of ids) {
+    for (const [index, id] of ids.entries()) {
       const bucket = "blockedSession:" + id.slice(-2);
       if (!batches.has(bucket)) batches.set(bucket, []);
-      batches.get(bucket).push(id);
+      batches.get(bucket).push([id, reasons[index]]);
     }
     const session = chrome.storage.session;
     const stored = await session.get(["blockedSession", ...batches.keys()]);
     if (savedTotal === undefined)
       savedTotal = (await chrome.storage.local.get("blockedAllTime")).blockedAllTime || 0;
     const state = stored.blockedSession || {base:savedTotal, count:0};
+    state.categories ??= {};
     const updates = {};
     for (const [bucket, incoming] of batches) {
       const seen = new Set(stored[bucket] ? stored[bucket].split(" ") : []);
       const before = seen.size;
-      for (const id of incoming) seen.add(id);
+      for (const [id, reason] of incoming) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (categories.has(reason)) state.categories[reason] = (state.categories[reason] || 0) + 1;
+      }
       if (seen.size === before) continue;
       state.count += seen.size - before;
       updates[bucket] = [...seen].join(" ");
@@ -64,9 +84,9 @@
     } catch { /* The tab may close during a redraw. */ }
   }
 
-  function record(ids) {
+  function record(ids, reasons = []) {
     const next = queue.then(async () => {
-      const count = await (isPrivate ? recordPrivate(ids) : recordRegular(ids));
+      const count = await (isPrivate ? recordPrivate(ids, reasons) : recordRegular(ids, reasons));
       if (lastBadgeCount !== count) {
         lastBadgeCount = count;
         const tabs = await chrome.tabs.query({});
@@ -94,16 +114,19 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-    if (msg?.type === "private-block-count" && isPrivate && sender.id === chrome.runtime.id &&
+    if ((msg?.type === "private-block-count" || msg?.type === "private-block-stats") && isPrivate && sender.id === chrome.runtime.id &&
         sender.url === chrome.runtime.getURL("filters.html")) {
-      queue.then(() => reply(lastBadgeCount ?? 0));
+      queue.then(() => reply(msg.type === "private-block-stats"
+        ? {count:lastBadgeCount ?? 0, categories:privateCategories} : lastBadgeCount ?? 0));
       return true;
     }
     if (msg?.type !== "posts-blocked" || sender.id !== chrome.runtime.id || sender.origin !== "https://x.com" ||
         sender.frameId !== 0 || !sender.documentId || !sender.tab || sender.tab.incognito !== isPrivate ||
         !Array.isArray(msg.ids) || !msg.ids.length || msg.ids.length > 200 ||
         !msg.ids.every(id => typeof id === "string" && /^\d{1,20}$/.test(id))) return;
-    record(msg.ids).then(() => reply(true), () => reply(false));
+    if (msg.reasons !== undefined && (!Array.isArray(msg.reasons) || msg.reasons.length !== msg.ids.length ||
+        !msg.reasons.every(reason => categories.has(reason)))) return;
+    record(msg.ids, msg.reasons).then(() => reply(true), () => reply(false));
     return true;
   });
   if (!isPrivate) {

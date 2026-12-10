@@ -8,13 +8,14 @@
   const postContent =
     "a[href*=\"/status/\"],[data-slot=\"embedded-tweet-frame\"],[data-testid=\"tweetText\"],div.whitespace-pre-wrap[dir=\"auto\"]";
   const candidate = "article:is([data-testid=\"tweet\"],:has(" + postContent + ")):not(article article),[role=link][data-href*='/status/'] > article:not(article article)";
+  const seenShares = new Map();
   let parsed = new WeakMap();
   let previousDecisions = new Map(), layoutDirty = true, hasPending = false, scrollTimer;
   const locations = new Map();
   let cacheReady = false, readingCache = false, pause, identityDeadline = 0;
   const languages = new WeakMap();
-  const settings = {usOnly: false, hideUnverified: false, hideNonEnglish: false, hideAllCaps: false, hideRepeatedText: false, hideAlertHeadlines: false};
-  const checksPostStyle = () => settings.hideAllCaps || settings.hideRepeatedText || settings.hideAlertHeadlines;
+  const settings = {usOnly: false, hideUnverified: false, hideNonEnglish: false, hideAllCaps: false, broadFormatting: false, hideEngagementBait: false, hideWithheldPayoff: false, hideRepeatedText: false, hideAlertHeadlines: false, hideRepeatShares: false};
+  const checksPostStyle = () => settings.hideAllCaps || settings.hideEngagementBait || settings.hideWithheldPayoff || settings.hideRepeatedText || settings.hideAlertHeadlines || settings.hideRepeatShares;
   const anyFilterEnabled = () => settings.usOnly || settings.hideNonEnglish || checksPostStyle();
   let timer, retry, working, style;
   let currentPath = location.pathname, seenFeed = false;
@@ -34,7 +35,7 @@
     for (const record of records) {
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
       const owner = target?.closest("article");
-      if (record.attributeName === "alt" && !(settings.hideAlertHeadlines || settings.hideRepeatedText)) continue;
+      if (record.attributeName === "alt" && !(settings.hideRepeatShares || settings.hideAlertHeadlines || settings.hideRepeatedText || (settings.hideAllCaps && settings.broadFormatting))) continue;
       if (record.attributeName === "aria-label") {
         if (!owner || !settings.hideNonEnglish) continue;
         if (!feedPosts.isTranslationLabel(record.oldValue) && !feedPosts.isTranslationLabel(target.getAttribute("aria-label"))) continue;
@@ -49,7 +50,8 @@
           const viewerControls = profileLinks + "," + accountSwitcher;
           const viewerChanged = record.attributeName === "hidden" && settings.usOnly &&
             (target.closest(viewerControls) || target.querySelector(viewerControls));
-          const articles = record.attributeName === "hidden" ? target.querySelectorAll("article") : [];
+          // Body extraction skips ancestors with either hidden or aria-hidden.
+          const articles = target.querySelectorAll("article");
           articles.forEach(invalidate);
           if (!spacer && !viewerChanged && !articles.length) continue;
         }
@@ -154,7 +156,7 @@
         characterData: true,
         attributes: true,
         attributeOldValue: true,
-        attributeFilter: ["href", "data-href", "lang", "data-testid", "data-slot", "dir", "role", "class", "style", "alt", "aria-label", "aria-hidden", "hidden"]
+        attributeFilter: ["href", "data-href", "lang", "data-testid", "data-slot", "title", "dir", "role", "class", "style", "alt", "aria-label", "aria-hidden", "hidden"]
       });
     }
     schedule();
@@ -163,6 +165,7 @@
     if (area !== "local" || !Object.keys(settings).some(k => k in changes)) return;
     for (const k of Object.keys(settings))
       if (k in changes) settings[k] = changes[k].newValue === true;
+    if (changes.hideRepeatShares) seenShares.clear();
     if (changes.usOnly) showingLocationsHere = false;
     if (changes.usOnly?.newValue === true) {
       cacheReady = false;
@@ -233,18 +236,18 @@
   }
   // A parsed post is disposable when X recycles a row. The worker deduplicates
   // the numeric status ID across documents and tabs before acknowledging it.
-  const reported = new Set(), pendingBlocks = new Set();
+  const reported = new Set(), pendingBlocks = new Map();
   let sendingBlocks = false, retryBlocks;
   async function sendBlocks() {
     if (sendingBlocks || retryBlocks || !pendingBlocks.size) return;
     sendingBlocks = true;
     const ids = [];
-    for (const id of pendingBlocks) {
+    for (const id of pendingBlocks.keys()) {
       ids.push(id);
       if (ids.length === 200) break;
     }
     try {
-      if (!await chrome.runtime.sendMessage({type:"posts-blocked", ids})) throw new Error();
+      if (!await chrome.runtime.sendMessage({type:"posts-blocked", ids, reasons:ids.map(id => pendingBlocks.get(id))})) throw new Error();
       for (const id of ids) {
         pendingBlocks.delete(id);
         reported.add(id);
@@ -289,7 +292,7 @@
     pendingPage = signature;
     pageTimer = setTimeout(() => {
       pendingPage = null;
-      if (activePause() || !end.isConnected || document.hidden || !(settings.usOnly || settings.hideNonEnglish || settings.hideAllCaps)) return;
+      if (activePause() || !end.isConnected || document.hidden || !(settings.usOnly || settings.hideNonEnglish || (settings.hideAllCaps && !settings.broadFormatting))) return;
       // Intersection-based loaders already see the compacted end. Scroll-only
       // loaders also need to remeasure when the list shrinks without a gesture.
       let scroller = end.parentElement;
@@ -389,6 +392,7 @@
       return;
     }
     if (currentPath !== location.pathname) {
+      seenShares.clear();
       currentPath = location.pathname;
       seenFeed = false;
       firstUsMs = null;
@@ -403,6 +407,7 @@
         firstUsMs = null;
         enabledAt = performance.now();
       }
+      seenShares.clear();
       viewer = currentViewer;
       identityDeadline = 0;
       generation++;
@@ -438,8 +443,9 @@
       }
       const {authors, bodies, translated} = post;
 
-      let hide = post.styleMatch || (settings.hideNonEnglish && (translated || checkLanguage(article, bodies)));
-      let blocked = hide;
+      let reason = post.styleReason;
+      if (!reason && settings.hideNonEnglish && (translated || checkLanguage(article, bodies))) reason = "hideNonEnglish";
+      let hide = !!reason;
       const languagePending = settings.hideNonEnglish && !translated && languages.get(article)?.pending;
       detecting ||= languagePending;
       if (settings.usOnly && !hide) {
@@ -470,17 +476,32 @@
         if (!missing && !otherCountry && unresolved === -1 && !languagePending) confirmedUs++;
         // Counting waits for a completed exclusion while strict mode can
         // temporarily collapse pending checks, cooldowns and incomplete rows.
-        blocked = otherCountry || (settings.hideUnverified && unverified);
+        if (otherCountry) reason = "usOnly";
+        else if (settings.hideUnverified && unverified) reason = "hideUnverified";
         hide = otherCountry || (settings.hideUnverified && (missing || unresolved !== -1));
+      }
+      if (!hide && settings.hideRepeatShares && post.id &&
+          !article.closest('[hidden],[aria-hidden="true"]') &&
+          (article.closest("[data-mox-hide]") || article.checkVisibility())) {
+        const share = post.share;
+        const first = share && seenShares.get(share.key);
+        if (share?.reactionOnly && first && first !== post.id) {
+          reason = "hideRepeatShares";
+          hide = true;
+        } else {
+          if (!seenShares.has("post:" + post.id)) seenShares.set("post:" + post.id, post.id);
+          if (share && !first) seenShares.set(share.key, post.id);
+          while (seenShares.size > 1024) seenShares.delete(seenShares.keys().next().value);
+        }
       }
       // Leave an already concealed site row alone. Its later reveal will be
       // observed, and a row we collapsed remains eligible for a late ID.
       if (hide && (article.closest("[hidden]") ||
           (!article.closest("[data-mox-hide]") && !article.checkVisibility()))) {
         hide = false;
-        blocked = false;
+        reason = null;
       }
-      if (blocked && post.id && !reported.has(post.id)) pendingBlocks.add(post.id);
+      if (reason && post.id && !reported.has(post.id) && !pendingBlocks.has(post.id)) pendingBlocks.set(post.id, reason);
       decisions.set(article, hide);
       if (!hide) shown++;
     }
@@ -555,7 +576,7 @@
     if (viewer && cold.length && !readingCache) void readCachedLocations(cold.slice(0, 400));
     const ready = !settings.usOnly || (cacheReady && !gate);
     const noMatches = posts.length > 0 && ready && !shown && !waiting && !unchecked && !detecting;
-    const paginate = settings.usOnly || settings.hideNonEnglish || settings.hideAllCaps;
+    const paginate = settings.usOnly || settings.hideNonEnglish || (settings.hideAllCaps && !settings.broadFormatting);
     canCheckMore = paginate && ready && (unchecked > 0 || noMatches);
     const counts = [];
     if (enabled && posts.length) {

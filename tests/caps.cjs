@@ -53,6 +53,7 @@ module.exports = async function ({source, observer, until, restart, visits}) {
   await observer.goto(new URL("/filters.html",observer.url()).href);
   const toggle = observer.locator("#hideAllCaps");
   assert.equal(await toggle.isChecked(), false);
+  await observer.locator("#styleRule").selectOption("opening");
   await toggle.check();
   const visible = page => page.locator("main > article").evaluateAll(items => items.map(el => !!el.getClientRects().length));
   const expected = rows.map(([,hidden]) => !hidden);

@@ -204,7 +204,52 @@ const feedPosts = (() => {
     const label = first.replace(/^(?:[🔴⚠]\s*)+/u, "").trim().replace(/\s+/gu, " ");
     return /^(?:#?\s*(?:breaking(?: news)?|just in|news alert)|#(?:breakingnews|justin|newsalert))$/iu.test(label);
   }
-  function styleText(body) {
+  // Match the whole request. Quoting bait, asking a real question or giving
+  // a reason to respond should not trip a keyword buried in ordinary prose.
+  function hasEngagementBait(text) {
+    const ask = text.normalize("NFKC").trim().replace(/\s+/gu, " ");
+    return /^(?:reply|comment)\s+(?:with\s+)?["'“‘]?(?:yes|agree|amen)["'”’]?(?:\s+if you agree)?[.!]*$/iu.test(ask) ||
+      /^(?:like|repost|retweet|share)(?: this(?: post)?)? to prove (?:your loyalty|you(?:’|')?re (?:a true fan|loyal))[.!]*$/iu.test(ask) ||
+      /^(?:want (?:the answer|the secret)\? )?(?:like|follow|repost|retweet|comment|reply)(?: (?:and |& )(?:like|follow|repost|retweet))?(?: (?:this post|below|["'“‘]?yes["'”’]?))? to (?:unlock|reveal|get) (?:the (?:answer|secret|reveal)|it)[.!]*$/iu.test(ask);
+  }
+  function hasWithheldPayoff(text) {
+    // Both halves must account for the entire post. A named subject or
+    // concrete explanation is a reason to leave ordinary promos/news alone.
+    const prose = text.normalize("NFKC").trim().replace(/\s+/gu, " ")
+      .replace(/\s+(?:https?:\/\/|www\.)\S+$/iu, "");
+    const teaser = /^(?:you (?:won['’]t|will not) believe (?:what happened next|the answer)|want (?:the answer|to know what happened next)|what happened next will shock you)[?!.…:–—]+\s*/iu;
+    const hook = teaser.exec(prose);
+    if (!hook) return false;
+    const gate = prose.slice(hook[0].length);
+    return /^(?:click (?:here|the link(?: below)?)|open the link|dm me) (?:to (?:find out|(?:unlock|reveal|get|see) the (?:answer|secret))|for the (?:answer|reveal|secret))[.!]*$/iu.test(gate);
+  }
+  const graphemes = new Intl.Segmenter(undefined, {granularity:"grapheme"});
+  const emojiCluster = /^\p{RGI_Emoji}$/v;
+  const acronyms = /\b(?:[A-Z]\.){2,}|\b(?:AI|API|ASCII|BIOS|CEO|CPU|CSS|DNS|ESA|EU|FAQ|FBI|FEMA|GPU|GPS|HDMI|HTML|HTTP|HTTPS|IBM|IP|JSON|NASA|NATO|NWS|PDF|RAM|RGB|SDK|SQL|SSH|TCP|TLS|UK|URL|US|USA|USB|UTF|XML)\b/gu;
+  function hasExcessiveFormatting(text) {
+    const prose = text.replace(/(?:https?:\/\/|www\.)\S+|\b(?:[\w-]+\.)+[a-z]{2,}\/\S*/giu, " ");
+    // Six different tags, not a URL fragment or the same topic echoed twice.
+    const tags = new Set();
+    const words = prose.replace(/(?<![\p{L}\p{M}\p{N}_])([#@])([\p{L}\p{M}\p{N}_]+)/gu, (_, prefix, name) => {
+      if (prefix === "#") tags.add(name.toLowerCase());
+      return " ";
+    });
+    if (tags.size >= 6 || /[!?！？]{5}/u.test(words)) return true;
+    if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(words)) {
+      let previous = "", run = 0;
+      for (const {segment} of graphemes.segment(words)) {
+        run = segment === previous ? run + 1 : 1;
+        if (run === 5 && emojiCluster.test(segment)) return true;
+        previous = segment;
+      }
+    }
+    // Conventional emergency bulletin headings alone are poor shouting signals.
+    if (/^\s*(?:🚨\s*)?(?:(?:tornado|hurricane|tsunami|flash flood|severe thunderstorm) (?:warning|watch)|amber alert|evacuation order)\b/iu.test(words)) return false;
+    const letters = words.replace(acronyms, "");
+    const count = (letters.match(/\p{Cased}/gu) || []).length;
+    return count >= 20 && (letters.match(/\p{Uppercase}/gu) || []).length >= 0.8 * count;
+  }
+  function styleText(body, includeEmojiSequences) {
     const quotes = new Set(quoteRoots(body));
     const skip = 'button,[role="button"],script,style,svg,[hidden],[data-testid="card.wrapper"],[data-testid="User-Name"],[data-testid="socialContext"],[data-testid="tweetPhoto"]';
     const pieces = [];
@@ -218,7 +263,7 @@ const feedPosts = (() => {
       // text, never media descriptions or content inside a hidden wrapper.
       if (node.tagName === "IMG") {
         const alt = node.alt.trim();
-        if (/^\p{Extended_Pictographic}[\uFE0E\uFE0F]?$/u.test(alt)) pieces.push(alt);
+        if ((includeEmojiSequences && emojiCluster.test(alt)) || /^\p{Extended_Pictographic}[\uFE0E\uFE0F]?$/u.test(alt)) pieces.push(alt);
         return;
       }
       if (node.getAttribute("aria-hidden") === "true") return;
@@ -245,9 +290,61 @@ const feedPosts = (() => {
     }
     return clone.textContent.trim();
   }
-  function read(article, {hideNonEnglish: includeBodies, hideAllCaps: checkCaps, hideRepeatedText, hideAlertHeadlines}) {
+  // Use only a specific destination already exposed in the DOM. Never resolve
+  // short links over the network or infer that similar headlines are one story.
+  function articleUrl(link) {
+    try {
+      const href = new URL(link.href);
+      const url = href.hostname === "t.co" ? new URL(link.title) : href;
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+          /(^|\.)(x\.com|twitter\.com|t\.co)$/i.test(url.hostname) || url.pathname === "/") return null;
+      return url.href;
+    } catch { return null; }
+  }
+
+  function shareInfo(article, quotes, quoteIds) {
+    const outsideQuote = el => !quotes.some(q => q.contains(el));
+    const ownBodies = [...article.querySelectorAll(bodySelector)].filter(el =>
+      outsideQuote(el) && !el.parentElement.closest(bodySelector) &&
+      !el.closest('[hidden],[aria-hidden="true"],[data-testid="User-Name"],[data-testid="card.wrapper"],' + translationPanel));
+    const distinctQuotes = quotes.filter(q => !quotes.some(other => other !== q && other.contains(q)));
+    const extras = article.querySelectorAll('[data-testid="tweet-text-show-more-link"],[data-testid="tweetPhoto"],video,a[href*="/photo/"],[data-testid^="cardPoll"],' + translationPanel);
+    if (ownBodies.length !== 1 || distinctQuotes.length > 1 ||
+        [...extras].some(outsideQuote)) return null;
+    const targets = new Set();
+    if (distinctQuotes.length) {
+      if (quoteIds.size !== 1) return null;
+      targets.add("post:" + [...quoteIds][0]);
+    }
+    const copy = ownBodies[0].cloneNode(true);
+    // Remove embedded quoted content before inspecting the author's caption.
+    quoteRoots(copy).forEach(q => q.remove());
+    const links = [...copy.querySelectorAll("a[href]")];
+    // Modern link previews may be an external anchor around an image without
+    // the classic card wrapper. A preview alone cannot establish a post ID.
+    for (const card of article.querySelectorAll('[data-testid="card.wrapper"], a[href^="http"]:has(img)')) {
+      if (!outsideQuote(card) || card.closest(bodySelector)) continue;
+      if (card.matches("a") && !card.matches('[data-testid="card.wrapper"]') && !articleUrl(card)) continue;
+      links.push(...(card.matches("a[href]") ? [card] : card.querySelectorAll("a[href]")));
+    }
+    for (const link of links) {
+      const url = articleUrl(link);
+      if (!url) return null;
+      targets.add("url:" + url);
+      if (copy.contains(link) && /^(?:https?:\/\/|www\.|[\w-]+(?:\.[\w-]+)+[/?#])/iu.test(link.textContent.trim()))
+        link.replaceWith(" ");
+    }
+    if (targets.size !== 1) return null;
+    const caption = styleText(copy, true).trim();
+    const generic = /^(?:this|exactly|agreed|same|wow|nice|great|love (?:it|this)|so true|well said|worth (?:a )?read)[.!\s]*$/iu;
+    return {key: [...targets][0], reactionOnly: !caption || generic.test(caption) || /^(?:(?:👏|🔥|👍|🙌|❤|💯)\uFE0F?\s*)+$/u.test(caption)};
+  }
+  function read(article, {hideNonEnglish: includeBodies, hideAllCaps, broadFormatting, hideEngagementBait, hideWithheldPayoff, hideRepeatedText, hideAlertHeadlines, hideRepeatShares}) {
+    const checkCaps = hideAllCaps && !broadFormatting;
+    const checkFormatting = hideAllCaps && broadFormatting;
     const translated = includeBodies && displaysTranslation(article);
-    let styleMatch = false;
+    let styleReason = null;
+    const quoteIds = new Set();
     const quotes = quoteRoots(article);
     const authors = [];
     const bodies = [];
@@ -255,12 +352,12 @@ const feedPosts = (() => {
     for (const root of [article, ...quotes]) {
       const within = el => !quotes.some(q => q !== root && root.contains(q) && q.contains(el));
       const byline = [...root.querySelectorAll('[data-testid="User-Name"]')].find(within);
-      const handle = author(root, within, root !== article, byline, root === article ? postIds : null);
+      const handle = author(root, within, root !== article, byline, root === article ? postIds : hideRepeatShares ? quoteIds : null);
       const id = linkedUserId(byline,handle);
       authors.push(id ? handle+"@"+id : handle);
       let readLanguage = includeBodies && !translated;
       let readOpening = checkCaps && root === article;
-      let readStyle = (hideRepeatedText || hideAlertHeadlines) && root === article;
+      let readStyle = (hideRepeatedText || hideAlertHeadlines || hideEngagementBait || hideWithheldPayoff || checkFormatting) && root === article;
       if (!readLanguage && !readOpening && !readStyle) continue;
       if (readLanguage) {
         const name = displayName(root, byline, handle, within);
@@ -271,9 +368,14 @@ const feedPosts = (() => {
             el.parentElement.closest(bodySelector)) continue;
         const languageBody = readLanguage && !el.closest(translationPanel);
         if (readStyle && !el.closest(translationPanel)) {
-          const ownText = styleText(el);
-          if (ownText) {
-            styleMatch ||= (hideAlertHeadlines && hasAlertOpening(ownText)) || (hideRepeatedText && hasRepeatedText(ownText));
+          const ownText = (hideAlertHeadlines || hideRepeatedText || hideEngagementBait || hideWithheldPayoff) ? styleText(el, false) : "";
+          const formattingText = checkFormatting ? styleText(el, true) : "";
+          if (ownText || formattingText) {
+            if (hideAlertHeadlines && hasAlertOpening(ownText)) styleReason = "hideAlertHeadlines";
+            else if (hideEngagementBait && hasEngagementBait(ownText)) styleReason = "hideEngagementBait";
+            else if (hideWithheldPayoff && hasWithheldPayoff(ownText)) styleReason = "hideWithheldPayoff";
+            else if (hideRepeatedText && hasRepeatedText(ownText)) styleReason = "hideRepeatedText";
+            else if (checkFormatting && hasExcessiveFormatting(formattingText)) styleReason = "hideAllCaps";
             readStyle = false;
           }
         }
@@ -284,14 +386,15 @@ const feedPosts = (() => {
             readLanguage = false;
           }
           if (text && readOpening) {
-            styleMatch ||= startsInCaps(text);
+            if (!styleReason && startsInCaps(text)) styleReason = "hideAllCaps";
             readOpening = false;
           }
         }
         if (!readLanguage && !readOpening && !readStyle) break;
       }
     }
-    return { authors: [...new Set(authors)], bodies, translated, styleMatch, id: postIds.size === 1 ? postIds.values().next().value : null };
+    return { authors: [...new Set(authors)], bodies, translated, styleReason,
+      share: hideRepeatShares ? shareInfo(article, quotes, quoteIds) : null, id: postIds.size === 1 ? postIds.values().next().value : null };
   }
   // Test letters only. Digits, punctuation, emoji and combining marks do not
   // establish a writing system, and names can be a single letter in a script.

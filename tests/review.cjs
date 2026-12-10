@@ -29,6 +29,8 @@ exports.serveReview = (req, res, visits) => {
 exports.runReview = async ({source, observer, until, visits, restart}, scenario) => {
   if (["count-location", "count-identity", "count-links"].includes(scenario)) return require("./hide-count.cjs")({source,observer,until}, scenario);
   if (scenario === "post-style") return require("./post-style.cjs")({source, observer, until, restart, visits});
+  if (scenario === "categories") return require("./categories.cjs")({source, observer, until});
+  if (scenario === "repeat-shares") return require("./repeat-shares.cjs")({source, observer, until});
   if (scenario === "caps") return require("./caps.cjs")({source, observer, until, restart, visits});
   if (scenario === "private-stats") return require("./blocked-stats.cjs").privateWindow({source, observer, until});
   if (scenario === "blocked-stats") return require("./blocked-stats.cjs")({source, observer, until, restart});
