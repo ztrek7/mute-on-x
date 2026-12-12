@@ -7,7 +7,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node tests/cache.cjs && node tests/fixture.cjs",
+    "test": "node tests/cache.cjs && node tests/quota.cjs && node tests/fixture.cjs",
     "test:native": "xvfb-run -a node tests/fixture.cjs --native-menu",
     "package": "python3 scripts/package.py",
     "verify:package": "python3 scripts/package.py --check"

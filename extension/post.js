@@ -141,25 +141,36 @@ const feedPosts = (() => {
     }
     return handles.size === 1 ? handles.values().next().value : null;
   }
+  function renderedName(container, compact) {
+    if (!container.childElementCount && !/[^\x00-\x7f]/.test(container.textContent)) return container.textContent.trim();
+    let text = "";
+    function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) { text += node.data; return; }
+      if (node.nodeType !== Node.ELEMENT_NODE ||
+          node.matches('time,button,[role="button"],svg,[data-testid*="badge" i],[hidden],[aria-hidden="true"]:not(img)') ||
+          (compact && node.matches("a"))) return;
+      const css = getComputedStyle(node);
+      if (css.display === "none" || css.visibility === "hidden" || css.opacity === "0") return;
+      if (node.tagName === "IMG") {
+        if (emojiCluster.test(node.alt)) text += node.alt;
+        return;
+      }
+      for (const child of node.childNodes) walk(child);
+    }
+    walk(container);
+    return text.trim();
+  }
   function displayName(root, byline, handle, within) {
-    // Classic X groups the name, handle and timestamp. The newer client
-    // puts the display name in a separate link to the author's profile.
     for (const link of (byline || root).querySelectorAll("a[href]")) {
       if (!within(link) || link.origin !== location.origin ||
           !/^\/\w{1,15}\/?$/.test(link.pathname) ||
           (handle && link.pathname.split("/")[1].toLowerCase() !== handle) ||
           (!handle && !byline) ||
-          link.closest(bodySelector + ',[data-testid="socialContext"],[data-testid="card.wrapper"],[role="button"]')) continue;
-      const text = link.textContent.trim();
+          link.closest(bodySelector + ',[hidden],[aria-hidden="true"],[data-testid="socialContext"],[data-testid="card.wrapper"],[role="button"]')) continue;
+      const text = renderedName(link, false);
       if (text && !handlePattern.test(text)) return text;
     }
-    // Compact bylines sometimes render the name without its own link.
-    if (byline) {
-      const name = byline.cloneNode(true);
-      name.querySelectorAll('a,time,button,[role="button"],svg,[aria-hidden="true"]').forEach(el => el.remove());
-      return name.textContent.trim();
-    }
-    return "";
+    return byline ? renderedName(byline, true) : "";
   }
   const sentences = new Intl.Segmenter(undefined, {granularity:"sentence"});
   function startsInCaps(text) {
@@ -197,17 +208,23 @@ const feedPosts = (() => {
     }
     return false;
   }
+  // Prefer keeping time-sensitive local bulletins over matching their style.
+  const bulletin = /^(?:(?:🚨|🔴|⚠️?|breaking(?: news)?|just in|news alert)[\s:!|–—-]*)*(?:(?:tornado|hurricane|tsunami|flash flood|flood|winter storm|severe thunderstorm) (?:warning|watch)|amber alert|evacuation order|boil water (?:notice|advisory)|schools? (?:closed|closures?|delayed)|(?:road|bridge) closed|donations needed (?:at|for) (?:the )?shelter)\b/iu;
   function hasAlertOpening(text) {
     const opening = text.normalize("NFKC").replace(/[\u200b\u200e\u200f\ufe0e\ufe0f]/gu, "").trimStart();
+    if (bulletin.test(opening) || /^breaking:\s*(?:my|a|the) (?:personal )?record\b/i.test(opening)) return false;
+    if (/^BREAKING(?: NEWS)?\s+[A-Z][a-z]/u.test(opening) &&
+        !/^breaking (?:down|ground|the|a|my|bad|records?)\b/i.test(opening)) return true;
     if (opening.startsWith("🚨")) return true;
-    const [first] = opening.split(/[:\r\n\u2028\u2029–—]|\s+-|-\s+/u, 1);
+    const [first] = opening.split(/[:!|\r\n\u2028\u2029–—]|\s+-|-\s+/u, 1);
     const label = first.replace(/^(?:[🔴⚠]\s*)+/u, "").trim().replace(/\s+/gu, " ");
     return /^(?:#?\s*(?:breaking(?: news)?|just in|news alert)|#(?:breakingnews|justin|newsalert))$/iu.test(label);
   }
   // Match the whole request. Quoting bait, asking a real question or giving
   // a reason to respond should not trip a keyword buried in ordinary prose.
   function hasEngagementBait(text) {
-    const ask = text.normalize("NFKC").trim().replace(/\s+/gu, " ");
+    const ask = text.normalize("NFKC").trim().replace(/\s+/gu, " ").replace(/(?:\s*👇\p{Emoji_Modifier}?)+$/gu, "");
+    if (/^(?:like (?:and|&) (?:share|repost) if you agree|follow me for the secret|(?:reply|comment) ["“]?yes["”]? to get (?:my|the|a) free (?:guide|template|ebook|course))[.!]*$/iu.test(ask)) return true;
     return /^(?:reply|comment)\s+(?:with\s+)?["'“‘]?(?:yes|agree|amen)["'”’]?(?:\s+if you agree)?[.!]*$/iu.test(ask) ||
       /^(?:like|repost|retweet|share)(?: this(?: post)?)? to prove (?:your loyalty|you(?:’|')?re (?:a true fan|loyal))[.!]*$/iu.test(ask) ||
       /^(?:want (?:the answer|the secret)\? )?(?:like|follow|repost|retweet|comment|reply)(?: (?:and |& )(?:like|follow|repost|retweet))?(?: (?:this post|below|["'“‘]?yes["'”’]?))? to (?:unlock|reveal|get) (?:the (?:answer|secret|reveal)|it)[.!]*$/iu.test(ask);
@@ -217,17 +234,34 @@ const feedPosts = (() => {
     // concrete explanation is a reason to leave ordinary promos/news alone.
     const prose = text.normalize("NFKC").trim().replace(/\s+/gu, " ")
       .replace(/\s+(?:https?:\/\/|www\.)\S+$/iu, "");
-    const teaser = /^(?:you (?:won['’]t|will not) believe (?:what happened next|the answer)|want (?:the answer|to know what happened next)|what happened next will shock you)[?!.…:–—]+\s*/iu;
+    const teaser = /^(?:you (?:won['’]t|will not) believe (?:what happened next|the answer)|want (?:the answer|to know what happened next)|what happened next will shock you|the last one will shock you)[?!.…:–—]+\s*/iu;
     const hook = teaser.exec(prose);
     if (!hook) return false;
     const gate = prose.slice(hook[0].length);
+    if (/^(?:link in (?:my )?bio|read more below)[.!]*$/iu.test(gate)) return true;
     return /^(?:click (?:here|the link(?: below)?)|open the link|dm me) (?:to (?:find out|(?:unlock|reveal|get|see) the (?:answer|secret))|for the (?:answer|reveal|secret))[.!]*$/iu.test(gate);
   }
   const graphemes = new Intl.Segmenter(undefined, {granularity:"grapheme"});
   const emojiCluster = /^\p{RGI_Emoji}$/v;
+  const geographicFlag = /^(?:\p{RGI_Emoji_Flag_Sequence}|\p{RGI_Emoji_Tag_Sequence})$/v;
+  // Mathematical alphabets and their older Letterlike Symbols code points.
+  // Only letters qualify; accents, other scripts and ordinary digits stay visible.
+  const decorativeLetter = /[\p{L}&&[\u{1D400}-\u{1D7FF}\u2102\u210A-\u210E\u2110-\u2113\u2115\u2119-\u211D\u2124\u2128\u212C-\u212D\u212F-\u2131\u2133-\u2134]]/v;
+  function authorNameReason(name, settings) {
+    let count = 0;
+    if (settings.hideNameFlag || settings.hideNameEmoji) {
+      for (const {segment} of graphemes.segment(name)) {
+        if (settings.hideNameFlag && segment !== "🇺🇳" && geographicFlag.test(segment)) return "hideNameFlag";
+        if (settings.hideNameEmoji && emojiCluster.test(segment)) count++;
+      }
+      if (count >= 3) return "hideNameEmoji";
+    }
+    return settings.hideDecorativeName && decorativeLetter.test(name) ? "hideDecorativeName" : null;
+  }
   const acronyms = /\b(?:[A-Z]\.){2,}|\b(?:AI|API|ASCII|BIOS|CEO|CPU|CSS|DNS|ESA|EU|FAQ|FBI|FEMA|GPU|GPS|HDMI|HTML|HTTP|HTTPS|IBM|IP|JSON|NASA|NATO|NWS|PDF|RAM|RGB|SDK|SQL|SSH|TCP|TLS|UK|URL|US|USA|USB|UTF|XML)\b/gu;
   function hasExcessiveFormatting(text) {
     const prose = text.replace(/(?:https?:\/\/|www\.)\S+|\b(?:[\w-]+\.)+[a-z]{2,}\/\S*/giu, " ");
+    if (bulletin.test(prose.trimStart())) return false;
     // Six different tags, not a URL fragment or the same topic echoed twice.
     const tags = new Set();
     const words = prose.replace(/(?<![\p{L}\p{M}\p{N}_])([#@])([\p{L}\p{M}\p{N}_]+)/gu, (_, prefix, name) => {
@@ -243,13 +277,12 @@ const feedPosts = (() => {
         previous = segment;
       }
     }
-    // Conventional emergency bulletin headings alone are poor shouting signals.
-    if (/^\s*(?:🚨\s*)?(?:(?:tornado|hurricane|tsunami|flash flood|severe thunderstorm) (?:warning|watch)|amber alert|evacuation order)\b/iu.test(words)) return false;
     const letters = words.replace(acronyms, "");
     const count = (letters.match(/\p{Cased}/gu) || []).length;
     return count >= 20 && (letters.match(/\p{Uppercase}/gu) || []).length >= 0.8 * count;
   }
   function styleText(body, includeEmojiSequences) {
+    if (!body.childElementCount) return body.textContent.trim();
     const quotes = new Set(quoteRoots(body));
     const skip = 'button,[role="button"],script,style,svg,[hidden],[data-testid="card.wrapper"],[data-testid="User-Name"],[data-testid="socialContext"],[data-testid="tweetPhoto"]';
     const pieces = [];
@@ -276,6 +309,7 @@ const feedPosts = (() => {
     return pieces.join("").trim();
   }
   function bodyText(el) {
+    if (!el.childElementCount) return el.textContent.trim();
     const clone = el.cloneNode(true);
     clone.querySelectorAll('button,[role="button"],script,style,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
     for (const link of clone.querySelectorAll("a[href]")) {
@@ -298,24 +332,32 @@ const feedPosts = (() => {
       const url = href.hostname === "t.co" ? new URL(link.title) : href;
       if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
           /(^|\.)(x\.com|twitter\.com|t\.co)$/i.test(url.hostname) || url.pathname === "/") return null;
+      // Only remove known campaign fields. Preserve edition, order, fragments
+      // and original escaping of every other parameter, including signed URLs.
+      if (!/[?&](?:signature|sig|token|x-amz-signature)=/i.test(url.search)) {
+        url.search = url.search.slice(1).split("&").filter(pair =>
+          !/^(?:utm_(?:source|medium|campaign|term|content|id)|fbclid|gclid)=/i.test(pair)).join("&");
+      }
       return url.href;
     } catch { return null; }
   }
 
   function shareInfo(article, quotes, quoteIds) {
+    if (!quotes.length && !article.querySelector('a[href^="http"]')) return null;
     const outsideQuote = el => !quotes.some(q => q.contains(el));
     const ownBodies = [...article.querySelectorAll(bodySelector)].filter(el =>
       outsideQuote(el) && !el.parentElement.closest(bodySelector) &&
       !el.closest('[hidden],[aria-hidden="true"],[data-testid="User-Name"],[data-testid="card.wrapper"],' + translationPanel));
     const distinctQuotes = quotes.filter(q => !quotes.some(other => other !== q && other.contains(q)));
     const extras = article.querySelectorAll('[data-testid="tweet-text-show-more-link"],[data-testid="tweetPhoto"],video,a[href*="/photo/"],[data-testid^="cardPoll"],' + translationPanel);
-    if (ownBodies.length !== 1 || distinctQuotes.length > 1 ||
+    if (ownBodies.length > 1 || distinctQuotes.length > 1 ||
         [...extras].some(outsideQuote)) return null;
     const targets = new Set();
     if (distinctQuotes.length) {
       if (quoteIds.size !== 1) return null;
       targets.add("post:" + [...quoteIds][0]);
     }
+    if (!ownBodies.length) return targets.size ? {key: [...targets][0], reactionOnly:true} : null;
     const copy = ownBodies[0].cloneNode(true);
     // Remove embedded quoted content before inspecting the author's caption.
     quoteRoots(copy).forEach(q => q.remove());
@@ -339,37 +381,39 @@ const feedPosts = (() => {
     const generic = /^(?:this|exactly|agreed|same|wow|nice|great|love (?:it|this)|so true|well said|worth (?:a )?read)[.!\s]*$/iu;
     return {key: [...targets][0], reactionOnly: !caption || generic.test(caption) || /^(?:(?:👏|🔥|👍|🙌|❤|💯)\uFE0F?\s*)+$/u.test(caption)};
   }
-  function read(article, {hideNonEnglish: includeBodies, hideAllCaps, broadFormatting, hideEngagementBait, hideWithheldPayoff, hideRepeatedText, hideAlertHeadlines, hideRepeatShares}) {
+  function read(article, settings) {
+    const {hideNonEnglish: includeBodies, hideAllCaps, broadFormatting, hideEngagementBait, hideWithheldPayoff, hideRepeatedText, hideAlertHeadlines, hideRepeatShares} = settings;
     const checkCaps = hideAllCaps && !broadFormatting;
     const checkFormatting = hideAllCaps && broadFormatting;
     const translated = includeBodies && displaysTranslation(article);
-    let styleReason = null;
+    let styleReason = null, nameReason = null;
     const quoteIds = new Set();
     const quotes = quoteRoots(article);
     const authors = [];
+    let outerAuthor;
     const bodies = [];
     const postIds = new Set();
     for (const root of [article, ...quotes]) {
       const within = el => !quotes.some(q => q !== root && root.contains(q) && q.contains(el));
       const byline = [...root.querySelectorAll('[data-testid="User-Name"]')].find(within);
       const handle = author(root, within, root !== article, byline, root === article ? postIds : hideRepeatShares ? quoteIds : null);
-      const id = linkedUserId(byline,handle);
+      if (root === article && (settings.hideNameFlag || settings.hideNameEmoji || settings.hideDecorativeName)) {
+        nameReason = authorNameReason(displayName(root, byline, handle, within), settings);
+      }
+      if (root === article) outerAuthor = handle;
+      const id = settings.usOnly && linkedUserId(byline,handle);
       authors.push(id ? handle+"@"+id : handle);
       let readLanguage = includeBodies && !translated;
       let readOpening = checkCaps && root === article;
       let readStyle = (hideRepeatedText || hideAlertHeadlines || hideEngagementBait || hideWithheldPayoff || checkFormatting) && root === article;
       if (!readLanguage && !readOpening && !readStyle) continue;
-      if (readLanguage) {
-        const name = displayName(root, byline, handle, within);
-        if (name) bodies.push(["", name]);
-      }
       for (const el of root.querySelectorAll(bodySelector + (root !== article ? ',[dir="auto"][lang]' : ''))) {
         if (!within(el) || el.closest('[data-testid="card.wrapper"],[data-testid="User-Name"],[data-testid="socialContext"],[hidden],[aria-hidden="true"]') ||
             el.parentElement.closest(bodySelector)) continue;
         const languageBody = readLanguage && !el.closest(translationPanel);
         if (readStyle && !el.closest(translationPanel)) {
-          const ownText = (hideAlertHeadlines || hideRepeatedText || hideEngagementBait || hideWithheldPayoff) ? styleText(el, false) : "";
-          const formattingText = checkFormatting ? styleText(el, true) : "";
+          const ownText = (hideAlertHeadlines || hideRepeatedText || hideEngagementBait || hideWithheldPayoff) ? styleText(el, checkFormatting) : "";
+          const formattingText = checkFormatting ? ownText || styleText(el, true) : "";
           if (ownText || formattingText) {
             if (hideAlertHeadlines && hasAlertOpening(ownText)) styleReason = "hideAlertHeadlines";
             else if (hideEngagementBait && hasEngagementBait(ownText)) styleReason = "hideEngagementBait";
@@ -393,21 +437,25 @@ const feedPosts = (() => {
         if (!readLanguage && !readOpening && !readStyle) break;
       }
     }
-    return { authors: [...new Set(authors)], bodies, translated, styleReason,
+    return { outerAuthor, authors: [...new Set(authors)], bodies, translated, styleReason: styleReason || nameReason,
       share: hideRepeatShares ? shareInfo(article, quotes, quoteIds) : null, id: postIds.size === 1 ? postIds.values().next().value : null };
   }
-  // Test letters only. Digits, punctuation, emoji and combining marks do not
-  // establish a writing system, and names can be a single letter in a script.
+  // Only body text contributes evidence. A lone math symbol is not a language.
   const nonLatinLetter = /(?![\p{Script=Latin}\p{Script=Common}])\p{L}/u;
   const phrases = /\b(?:muchas gracias|hola (?:mundo|amigos)|qu[eé] tal|tout le monde|buenos d[ií]as|buenas noches|merci beaucoup|je suis|vielen dank|guten morgen|muito obrigad[oa]|grazie mille)\b/iu;
-  async function nonEnglish(bodies) {
+  function nonEnglish(bodies) {
+    const candidates = new Set();
     for (const [lang, body] of bodies) {
       const text = body.replace(/(?:https?:\/\/|www\.)\S+|@[\w]+|\b(?:[\w-]+\.)+[a-z]{2,}(?:\/\S*)?/gi, " ").trim();
       if (!/\p{L}/u.test(text)) continue;
-      if (nonLatinLetter.test(text) || phrases.test(text)) return true;
+      if (phrases.test(text) && !/^(?:merci beaucoup|muchas gracias|vielen dank|grazie mille) (?:for|to)\b/iu.test(text)) return true;
+      const letters = text.match(/\p{L}/gu) || [];
+      const other = letters.filter(c => nonLatinLetter.test(c)).length;
+      if (other >= 2 && (other === letters.length || other >= 4 && other >= letters.length / 4 ||
+          /[\p{Script=Hiragana}\p{Script=Katakana}]{4}/u.test(text))) return true;
       const wordsInBody = text.match(/\p{L}+/gu) || [];
       const tagged = /^[a-z]{2,3}(?:-|$)/i.test(lang) && !unknownLang.test(lang);
-      if (tagged && (wordsInBody.length >= 2 ||
+      if (tagged && (wordsInBody.length >= 4 ||
           /^(?:bonjour|bonsoir|gracias|gràcies|obrigad[oa]|danke|grazie|salut|hola|merci)[!.?]*$/iu.test(text))) return true;
       const samples = new Set([text, ...text.split(/[.!?;:\n。！？]+/u)]);
       // Overlapping windows can expose a language switch without punctuation.
@@ -420,9 +468,15 @@ const feedPosts = (() => {
       for (let i = 0; i < segments.length; i += step) {
         const sample = segments[i];
         if ((sample.match(/\p{L}/gu) || []).length < 16 || sample.trim().split(/\s+/).length < 4) continue;
-        const result = await chrome.i18n.detectLanguage(sample).catch(() => null);
-        if (result?.isReliable && result.languages.some(l => !unknownLang.test(l.language) && l.percentage >= 15)) return true;
+        candidates.add(sample);
       }
+    }
+    return candidates.size ? detectSamples(candidates) : false;
+  }
+  async function detectSamples(samples) {
+    for (const sample of samples) {
+      const result = await chrome.i18n.detectLanguage(sample).catch(() => null);
+      if (result?.isReliable && result.languages.some(l => !unknownLang.test(l.language) && l.percentage >= 15)) return true;
     }
     return false;
   }

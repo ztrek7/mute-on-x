@@ -61,7 +61,7 @@ exports.testFilters = async ({ source, observer, worker, hits, until }) => {
     chrome.tabs.onRemoved.addListener(id => trackAboutTab("close", id));
   });
   await filters(false, true);
-  await until(() => all(["mixed", "script", "name", "cyrillicName", "cld", "quote", "missingAuthor"], hidden), "mixed post and quoted language hidden");
+  await until(() => all(["mixed", "script", "cld", "quote", "missingAuthor"], hidden), "mixed post and quoted language hidden");
   assert.ok(await all(["us", "nonus", "region", "media", "ambiguous", "unknown"], visible));
   await source.evaluate(html => document.querySelector("main").insertAdjacentHTML("beforeend", html),
     legacy("named", "Local", "An English post", "en").replace("<span>@Local", "<span>李</span><span>@Local") +
@@ -70,7 +70,7 @@ exports.testFilters = async ({ source, observer, worker, hits, until }) => {
     '<a href="/Maple"><div dir="auto">Сергей</div></a><div class="whitespace-pre-wrap" dir="auto" lang="en">English quote</div></div></article>' +
     legacy("decorated", "Local", "English text", "en").replace("<span>@Local", "<span>Sam ✨</span><span>@Local")
       .replace("Other reposted", "他の人がリポスト").replace("Nov 19", "十一月"));
-  await until(() => all(["named", "quotedName"], hidden), "non-Latin original and quoted author names remove the whole post");
+  await until(() => all(["named", "quotedName","name","cyrillicName"], visible), "names alone do not establish body language");
   assert.ok(await visible("decorated"), "emoji and localized interface text are ignored");
   await source.locator("#named [data-testid=User-Name] span").first().evaluate(el => {el.textContent = "Lee";});
   await until(() => visible("named"), "a recycled byline restores the row");
@@ -167,7 +167,7 @@ exports.testFilters = async ({ source, observer, worker, hits, until }) => {
   await source.evaluate(() => history.back());
   await until(() => hidden("nonus"), "SPA return reapplies filters");
   await popup.getByRole("button", { name: "Show all locations" }).evaluate(el => el.click());
-  await until(async () => !(await us.isChecked()) && await visible("unknown") && await visible("nonus") && await hidden("script"), "easy off preserves language filter");
+  await until(async () => (await us.isChecked()) && await visible("unknown") && await visible("nonus") && await hidden("script"), "temporary override preserves saved location and language settings");
   await filters(false, false);
   await until(async () => (await source.locator("article:not(article article):visible").count()) === posts.length + 1, "all nodes restored");
   assert.equal(hits.length, 4);

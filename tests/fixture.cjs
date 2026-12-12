@@ -15,32 +15,11 @@ async function run() {
   const html = await fs.readFile(path.join(__dirname, "x.html"), "utf8");
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "mute-on-x-"));
   let context;
-  let server, mode, words, saves, loads;
+  let server;
+  const saves = [], unexpected = [];
   const hits = [];
   const visits = [];
-  const gates = new Map();
-  function pauseAt(stage) {
-    let release, arrived;
-    const wait = new Promise(resolve => { release = resolve; });
-    const seen = new Promise(resolve => { arrived = resolve; });
-    gates.set(stage, { wait, arrived });
-    return { release, seen };
-  }
-  async function reach(stage) {
-    const gate = gates.get(stage);
-    if (!gate) return;
-    gates.delete(stage);
-    gate.arrived();
-    await gate.wait;
-  }
-  function reset(scenario, entries = []) {
-    mode = scenario;
-    words = entries;
-    saves = [];
-    loads = 0;
-  }
   try {
-    reset("success");
     // Map x.com to a private HTTPS fixture, including first loads and redirects.
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-subj", "/CN=x.com", "-addext", "subjectAltName=DNS:x.com,DNS:api.x.com", "-days", "1",
@@ -52,80 +31,16 @@ async function run() {
     server = http2.createSecureServer({ cert, key }, async (request, response) => {
       response.setHeader("Cache-Control", "no-store");
       if (require("./account.cjs").serve(request, response, visits, hits)) return;
+      response.setHeader("Set-Cookie", "ct0=fixture-only; Domain=x.com; Path=/; Secure; SameSite=Strict");
       if (require("./review.cjs").serveReview(request, response, visits)) return;
       if (serveFilters(request, response, hits)) return;
-      if (request.url === "/settings/add_muted_keyword" && mode === "ssr-404") {
-        response.setHeader("Content-Type", "text/html");
-        return response.end('<script defer src="/fixture/hydrate.js"></script><input name="keyword"><button disabled>Save</button>');
-      }
-      if (request.url === "/fixture/hydrate.js") {
-        await new Promise(resolve => setTimeout(resolve, 140));
-        response.setHeader("Content-Type", "application/javascript");
-        return response.end(`const f = document.querySelector("input"), b = document.querySelector("button");
-          f.oninput = () => { b.disabled = !f.value; };
-          b.onclick = () => fetch("/fixture/native-save", {method:"POST", body:f.value});`);
-      }
-      if (request.url === "/fixture/native-save") {
-        assert.equal(request.method, "POST");
+      if (request.url === "/fixture/save") {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
-        words.push(Buffer.concat(chunks).toString());
-        saves.push({native: true});
-        return response.end();
+        saves.push(JSON.parse(Buffer.concat(chunks)));
+        return response.end("{}");
       }
-      const modern = request.headers[":authority"] === "api.x.com";
-      const api = (modern ? "" : "/i/api") + "/1.1/mutes/keywords/";
-      if (request.url.startsWith(api)) {
-        if (modern) {
-          assert.equal(request.headers.origin, "https://x.com");
-          response.setHeader("Access-Control-Allow-Origin", "https://x.com");
-          response.setHeader("Access-Control-Allow-Credentials", "true");
-          if (request.method === "OPTIONS") {
-            response.setHeader("Access-Control-Allow-Headers", request.headers["access-control-request-headers"]);
-            response.setHeader("Access-Control-Allow-Methods", "GET, POST");
-            response.writeHead(204); return response.end();
-          }
-        }
-        assert.ok(request.headers.authorization?.startsWith("Bearer "));
-        const privateSession = request.headers["x-csrf-token"] === "fixture-private";
-        const expectedCookie = privateSession ? "fixture-private" : "fixture-only";
-        assert.equal(request.headers["x-csrf-token"], expectedCookie);
-        assert.ok(request.headers.cookie?.includes("ct0=" + expectedCookie));
-        response.setHeader("Content-Type", "application/json");
-        if (request.url === api + "list.json") {
-          assert.equal(request.method, "GET");
-          loads++;
-          if (mode === "changed-session" && loads === 1)
-            response.setHeader("Set-Cookie", "ct0=replaced; Domain=x.com; Path=/; Secure; SameSite=Strict");
-          if (mode === "list-404" || mode === "ssr-404" || (mode === "readback-404" && loads > 1)) response.writeHead(404);
-          if (mode === "list-denied") response.writeHead(403);
-          if (mode === "list-limited") response.writeHead(429);
-          if (mode === "login") response.writeHead(401);
-          if (mode === "bad-list") return response.end("{}");
-          if (mode === "verify-fail" && loads === 2) response.writeHead(503);
-          return response.end(JSON.stringify({muted_keywords: words.map((keyword, i) => ({keyword, id: String(i+1)}))}));
-        }
-        assert.equal(request.url, api + "create.json");
-        assert.equal(request.method, "POST");
-        assert.match(request.headers["content-type"], /^application\/x-www-form-urlencoded/i);
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        const params = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString()));
-        saves.push({params, modern, privateSession});
-        await reach("save");
-        if (mode === "create-404") response.writeHead(404);
-        if (mode === "timeout") return;
-        if (mode === "disconnect") return request.stream.close(http2.constants.NGHTTP2_CANCEL);
-        if (mode === "deny" || mode === "rate") response.writeHead(mode === "deny" ? 403 : 429);
-        if (mode === "redirect") response.writeHead(302, {location: "https://x.com/rejected"});
-        if (mode === "reject") return response.end(JSON.stringify({errors: [{message: "fixture rejection"}]}));
-        if (mode === "success" || mode === "list-404") words.push(params.keyword);
-        return response.end(JSON.stringify({muted_keywords: [{keyword: params.keyword}]}));
-      }
-      assert.notEqual(request.url, "/rejected", "mutation redirect must never be followed");
-      const fixtureCookie = request.url === "/home?private-mute" ? "fixture-private" : "fixture-only";
-      if (request.url === "/home" || request.url === "/home?private-mute")
-        response.setHeader("Set-Cookie", "ct0=" + fixtureCookie + "; Domain=x.com; Path=/; Secure; SameSite=Strict");
+      if (request.method !== "GET" || request.url.includes("mutes/keywords")) unexpected.push(request.url);
       response.setHeader("Content-Type", "text/html; charset=utf-8");
       response.end(html);
     });
@@ -171,13 +86,6 @@ async function run() {
       chrome.tabs.onActivated.addListener(t => events.push({ type: "activate", id: t.tabId }));
       chrome.windows.onFocusChanged.addListener(id => events.push({ type: "focus", id }));
     });
-    const clearEvents = () => observer.evaluate(() => { events.length = 0; });
-    const readEvents = () => observer.evaluate(() => events);
-    const foreground = () => observer.evaluate(async () => {
-      const win = await chrome.windows.getLastFocused();
-      const [active] = await chrome.tabs.query({ active: true, windowId: win.id });
-      return [win.id, active.id];
-    });
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     async function until(check, message, timeout = 8000) {
       const end = Date.now() + timeout;
@@ -188,57 +96,15 @@ async function run() {
       } while (Date.now() < end);
       assert.fail(message);
     }
-    let navigations = 0;
-    source.on("framenavigated", () => navigations++);
     async function click(selector, position) {
       await source.bringToFront();
       await source.locator(selector).click({ button: "right", position });
     }
     // Headless has no browser-chrome menu. Dispatch its documented payload to
     // the registered handler, retaining the real trusted pointer event and tab APIs.
-    const dispatch = selectionText => worker.evaluate(({ tab, selectionText }) => {
-      void handleMenu({ menuItemId: "mute-on-x", pageUrl: "https://x.com/home", frameId: 0, selectionText }, tab);
-    }, { tab, selectionText });
-    async function expectMessage(page, expected) {
-      const cdp = await context.newCDPSession(page);
-      const deadline = Date.now() + 22_000;
-      try {
-        do {
-          const { nodes } = await cdp.send("Accessibility.getFullAXTree");
-          if (nodes.some(n => n.role.value === "StaticText" && n.name.value.includes(expected))) {
-            const close = nodes.find(n => n.role.value === "button" && n.name.value === "Close");
-            assert.ok(close, "dismissible source feedback");
-            const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: close.backendDOMNodeId });
-            await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function() { this.click(); }" });
-            return;
-          }
-          await new Promise(resolve => setTimeout(resolve, 120));
-        } while (Date.now() < deadline);
-        assert.fail(`Missing feedback "${expected}" on ${page.url()}`);
-      } finally {
-        await cdp.detach();
-      }
-    }
-    async function action(expected, selectionText, native = false) {
-      async function choose() {
-        if (native && nativeMenu) {
-          execFileSync("python3", [path.join(__dirname, "native_menu.py")], { stdio: "inherit" });
-        } else {
-          if (nativeMenu) await source.keyboard.press("Escape");
-          await dispatch(selectionText);
-        }
-      }
-      await clearEvents();
-      assert.deepEqual(await foreground(), [tab.windowId, tab.id]);
-      const before = navigations;
-      await choose();
-      await expectMessage(source, expected);
-      assert.equal(source.url(), "https://x.com/home");
-      assert.deepEqual(await foreground(), [tab.windowId, tab.id]);
-      assert.equal(navigations, before, "menu must not navigate any frame");
-      assert.deepEqual(await readEvents(), [], "menu must not create, remove or activate tabs");
-    }
-
+    const dispatch = selectionText => worker.evaluate(({ tab, selectionText }) =>
+      handleMenu({ menuItemId: "mute-on-x", pageUrl: "https://x.com/home", frameId: 0, selectionText }, tab),
+      { tab, selectionText });
     async function checkFilters() {
       await observer.evaluate(() => chrome.storage.local.set({hideUnverified:true}));
       await require("./layout.cjs").testLayout({ source, observer, until });
@@ -254,9 +120,15 @@ async function run() {
         "both persisted through full isolated Brave restart");
       console.log("PASS persistent popup switches across a full Brave Origin restart");
     }
+    if (process.argv.includes("--categories-only")) {
+      await require("./categories.cjs")({source, observer, until});
+      return;
+    }
     const review = process.argv.find(arg => arg.startsWith("--review="));
     if (upgrade) {
       await require("./count-upgrade.cjs")({source, observer, until, replace:async () => {
+        // Replace only the disposable copy. The worker filename changes in 2.0.
+        await fs.rm(installed,{recursive:true});
         await fs.cp(extension, installed, {recursive:true});
       }});
       return;
@@ -271,14 +143,9 @@ async function run() {
         const warmSource=await context.newPage();
         return {source:warmSource,observer:warmObserver};
       };
-      const scenario = review.split("=")[1];
-      await require("./review.cjs").runReview({source,observer,until,visits,restart}, scenario);
-      if (scenario === "private-stats") {
-        assert.equal(saves.length, 1);
-        assert.equal(saves[0].privateSession, true);
-        assert.equal((await context.cookies("https://x.com")).find(c => c.name === "ct0").value, "fixture-only");
-        console.log("PASS private mute uses the private session and preserves regular credentials");
-      }
+      await require("./review.cjs").runReview({source,observer,until,visits,restart},review.split("=")[1]);
+      assert.deepEqual(saves, []);
+      assert.deepEqual(unexpected, []);
       return;
     }
     if (process.argv.includes("--layout-only")) {
@@ -290,161 +157,59 @@ async function run() {
       await checkFilters();
       return;
     }
-    // The signed-in web client can load its native form even when the extension's initial GET returns 404.
-    async function nativeFormFallback(scenario) {
-      reset(scenario);
-      await source.locator("#word").evaluate(el => { el.textContent = "BREAKING"; });
-      await click("#word");
-      if (nativeMenu) await source.keyboard.press("Escape");
-      await dispatch();
-      await until(() => context.pages().some(p => p.url() === "https://x.com/settings/add_muted_keyword"),
-        "an initial list 404 opens X's native form");
-      const form = context.pages().find(p => p.url() === "https://x.com/settings/add_muted_keyword");
-      await until(async () => await form.locator('[name="keyword"]').inputValue() === "BREAKING", "literal term prefilled");
-      assert.equal(source.url(), "https://x.com/home");
-      assert.deepEqual([loads, saves.length], [1, 0]);
-      await form.waitForLoadState("domcontentloaded");
-      await until(() => form.locator("button").isEnabled(), "X received the prefill after hydration and enabled Save");
-      await form.locator("button").click();
-      await until(() => words.includes("BREAKING"), "native Save applied the selected term");
-      assert.equal(saves.length, 1);
-      await form.reload();
-      assert.equal(await form.locator('[name="keyword"]').inputValue(), "");
-      await form.close();
-      await source.bringToFront();
-      await source.locator("#word").evaluate(el => { el.textContent = "nebula"; });
-      console.log("PASS initial list 404, origin feed preserved, one-use prefill, only native Save writes");
-    }
-    await nativeFormFallback("list-404");
-    await nativeFormFallback("ssr-404");
-    if (process.argv.includes("--native-form-only")) return;
-    reset("success");
     if (nativeMenu) {
-      const cdp = await context.newCDPSession(observer);
+      // Verify the registered menu can wake a suspended background worker.
+      const cdp = await context.newCDPSession(source);
       const targets = async () => (await cdp.send("Target.getTargets")).targetInfos;
       const current = (await targets()).find(t => t.type === "service_worker" && t.url === worker.url());
       assert.ok(current);
-      await cdp.send("Target.closeTarget", { targetId: current.targetId });
-      await until(async () => !(await targets()).some(t => t.type === "service_worker" && t.url === worker.url()), "worker is stopped before real menu click");
+      await cdp.send("Target.closeTarget", {targetId:current.targetId});
+      await until(async () => !(await targets()).some(t => t.targetId === current.targetId), "worker stopped");
       await cdp.detach();
     }
-    assert.equal(await source.evaluate(() => getSelection().toString()), "");
-    await click("#word");
-    await action("Confirmed “nebula”", undefined, true);
-    if (nativeMenu) {
-      worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker", { timeout: 8000 });
-      console.log("PASS real menu click wakes a stopped worker");
-    }
-    assert.deepEqual(saves, [{modern: false, privateSession: false, params: {keyword: "nebula", mute_surfaces: "notifications,home_timeline,tweet_replies", mute_options: "", duration: ""}}]);
-    assert.equal(loads, 2);
-    console.log("PASS unselected word, saved once, explicit scopes and duration, fresh list, original timeline");
-
-    async function selectPhrase() {
-      await source.evaluate(() => {
-        const range = new Range();
-        range.selectNodeContents(document.querySelector("#phrase"));
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-      });
-    }
-    reset("success");
-    await selectPhrase();
-    await click("#phrase");
-    await action("Confirmed “blue mountains”", "blue mountains", true);
-    assert.deepEqual(words, ["blue mountains"]);
-    console.log("PASS selected phrase");
-
-    const literal = "Keep <draft> & [review] as written";
-    reset("success");
-    await source.locator("#phrase").evaluate((el, value) => { el.textContent = value; }, literal);
-    await selectPhrase();
-    await click("#phrase");
-    await action("Confirmed “" + literal + "”", literal);
-    assert.deepEqual(words, [literal]);
-    await source.locator("#phrase").evaluate(el => { el.textContent = "blue mountains"; });
-    console.log("PASS instruction-like text with markup characters saved once as a literal phrase");
-
-    reset("success", ["NEBULA"]);
-    await selectPhrase();
-    await click("#word");
-    await action("already in your muted words", "blue mountains");
-    assert.equal(saves.length, 0);
-    console.log("PASS stale selection elsewhere and case-insensitive duplicate");
-
-    reset("success", ["nebula"]);
-    await click("#duration");
-    await action("Confirmed “Forever”");
-    assert.equal(saves.length, 1);
-    assert.deepEqual(words, ["nebula", "Forever"]);
-    console.log("PASS duration metadata does not count as a matching word");
-
-    await click("#blank", { x: 400, y: 5 });
+    await click("#word", {x:12,y:8});
+    if (nativeMenu) execFileSync("python3", [path.join(__dirname, "native_menu.py")], { stdio: "inherit" });
+    else await dispatch();
+    const form = await until(() => context.pages().find(p=>p.url()==="https://x.com/settings/add_muted_keyword"),"review tab");
+    await until(async()=>await form.locator('[name="keyword"]').inputValue()==="nebula","prefill");
+    assert.equal(await form.locator("select").inputValue(),"7 days");
+    assert.equal(await form.getByLabel("Notifications").isChecked(),false);
+    assert.deepEqual(saves, []);
+    if (nativeMenu) worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker", {timeout:8000});
+    await form.close();
+    await source.bringToFront();
     await dispatch();
-    await expectMessage(source, "Right-click directly");
-    await click("#word");
-    await source.reload();
-    await dispatch();
-    await expectMessage(source, "Right-click directly");
-    console.log("PASS whitespace and navigation invalidate capture");
-
-    for (const [scenario, expected, attempts] of [
-      ["reject", "X reported a problem", 1], ["deny", "X denied access", 1],
-      ["rate", "X is rate-limiting", 1], ["redirect", "X denied access", 1],
-      ["optimistic", "Save unconfirmed", 1], ["verify-fail", "Save unconfirmed", 1],
-      ["disconnect", "Save unconfirmed", 1], ["timeout", "Save unconfirmed", 1],
-      ["readback-404", "Save unconfirmed", 1], ["create-404", "Save unconfirmed", 1],
-      ["list-denied", "X denied access", 0], ["list-limited", "X is rate-limiting", 0],
-      ["bad-list", "Couldn’t verify", 0], ["login", "X requires sign-in", 0]
-    ]) {
-      reset(scenario);
-      await click("#word");
-      await action(expected);
-      assert.equal(saves.length, attempts);
-      assert.deepEqual(words, []);
-      console.log("PASS", scenario, "without repeated writes or navigation");
-    }
-
-    reset("changed-session");
-    await click("#word");
-    await action("The X page or session changed");
-    assert.equal(saves.length, 0);
-    assert.equal(loads, 1);
-    console.log("PASS session rotation before save stops the write");
-
-    reset("success");
-    await context.clearCookies({name: "ct0"});
-    await click("#word");
-    await action("Sign in to X");
-    assert.equal(saves.length + loads, 0);
-    await source.reload();
-    console.log("PASS signed-out document sends no requests");
-
-    await source.evaluate(() => {
-      document.documentElement.dataset.appVersion = "fixture";
-      const link = document.createElement("link");
-      link.href = "https://abs.twimg.com/x-web/x-web/fixture.css";
-      document.head.append(link);
-    });
-    await click("#word");
-    await action("Confirmed “nebula”");
-    assert.equal(saves[0].modern, true);
-    assert.equal(loads, 2);
-    console.log("PASS modern first-party endpoint, credentialed CORS and verified readback");
-    await source.reload();
-
-    reset("success");
-    const pending = pauseAt("save");
-    await click("#word");
+    assert.equal(context.pages().length,2,"one-use capture");
+    await source.locator("textarea").selectText();
+    await click("textarea",{x:12,y:9});
     if (nativeMenu) await source.keyboard.press("Escape");
-    await dispatch();
-    await pending.seen;
-    await click("#word");
-    await action("Another mute is in progress");
-    pending.release();
-    await expectMessage(source, "Confirmed “nebula”");
-    assert.equal(saves.length, 1);
-    console.log("PASS concurrent requests share one write");
-    await checkFilters();
+    await dispatch("selected phrase");
+    const formPage = await until(() => context.pages().find(p => p.url().endsWith("/settings/add_muted_keyword")), "second review tab");
+    await until(async()=>await formPage.locator('[name="keyword"]').inputValue()==="selected phrase","phrase");
+    assert.deepEqual(saves,[]);
+    await formPage.getByLabel("Notifications").check();
+    await formPage.locator("select").selectOption({label:"Forever"});
+    await formPage.getByRole("button",{name:"Save"}).click();
+    await until(()=>saves.length===1,"explicit Save only");
+    assert.deepEqual(saves,[{term:"selected phrase",checks:[true,true],duration:"Forever"}]);
+    await formPage.close();
+    await source.bringToFront();
+    await click('input[type="password"]');
+    if (nativeMenu) await source.keyboard.press("Escape");
+    await dispatch("synthetic");
+    assert.equal(context.pages().length,2);
+    for (const [selection,reported] of [["my phrase","another phrase"], ["x".repeat(141),"x".repeat(141)]]) {
+      await source.locator("textarea").fill(selection);
+      await source.locator("textarea").selectText();
+      await click("textarea",{x:12,y:9});
+      if (nativeMenu) await source.keyboard.press("Escape");
+      await dispatch(reported);
+      assert.equal(context.pages().length,2,"ignore stale or excessive selections");
+    }
+    assert.equal(saves.length,1);
+    assert.deepEqual(unexpected,[]);
+    console.log("PASS review-only handoff, one-use term, cancellation, scope, duration, explicit Save and ignored password");
+    if (!process.argv.includes("--mute-only")) await checkFilters();
   } finally {
     try { await context?.close(); }
     finally {

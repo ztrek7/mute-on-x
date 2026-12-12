@@ -2,8 +2,9 @@
 (() => {
   const isPrivate = chrome.extension.inIncognitoContext;
   const categories = new Set(["usOnly", "hideUnverified", "hideNonEnglish", "hideAllCaps", "hideAlertHeadlines",
-    "hideRepeatedText", "hideEngagementBait", "hideWithheldPayoff", "hideRepeatShares"]);
-  let privateCategories = {};
+    "hideRepeatedText", "hideEngagementBait", "hideWithheldPayoff", "hideRepeatShares",
+    "hideNameFlag", "hideNameEmoji", "hideDecorativeName"]);
+  let privateCategories = {}, full = false;
   let queue = Promise.resolve();
   let savedTotal, lastBadgeCount, database;
 
@@ -50,13 +51,17 @@
     if (savedTotal === undefined)
       savedTotal = (await chrome.storage.local.get("blockedAllTime")).blockedAllTime || 0;
     const state = stored.blockedSession || {base:savedTotal, count:0};
+    // Leave room for location and other session records. Stop counting
+    // instead of evicting IDs, which could count a remount twice.
     state.categories ??= {};
+    const originalCount = state.count;
     const updates = {};
     for (const [bucket, incoming] of batches) {
       const seen = new Set(stored[bucket] ? stored[bucket].split(" ") : []);
       const before = seen.size;
       for (const [id, reason] of incoming) {
         if (seen.has(id)) continue;
+        if (state.count + seen.size - before >= 100000) { full = true; break; }
         seen.add(id);
         if (categories.has(reason)) state.categories[reason] = (state.categories[reason] || 0) + 1;
       }
@@ -64,8 +69,15 @@
       state.count += seen.size - before;
       updates[bucket] = [...seen].join(" ");
     }
-    if (Object.keys(updates).length)
-      await session.set({...updates, blockedSession:state});
+    if (Object.keys(updates).length) {
+      try {
+        await session.set({...updates, blockedSession:state});
+      } catch (error) {
+        if (!/quota|exceed/i.test(error.message)) throw error;
+        full = true;
+        return originalCount;
+      }
+    }
     // If the worker stopped between writes, recover the aggregate on startup.
     const total = state.base + state.count;
     if (savedTotal !== total) {
@@ -114,6 +126,39 @@
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (sender.id === chrome.runtime.id && sender.url === chrome.runtime.getURL("filters.html")) {
+      if (msg?.type === "stats-capacity") { reply({full}); return; }
+      if (msg?.type === "clear-history") {
+        const clear = queue.then(async () => {
+          await clearLocationHistory();
+          if (isPrivate) {
+            const db = await database;
+            if (db) await new Promise((resolve,reject) => {
+              const tx = db.transaction("posts","readwrite");
+              tx.objectStore("posts").clear();
+              tx.oncomplete = resolve;
+              tx.onabort = () => reject(tx.error);
+            });
+            privateCategories = {};
+          } else {
+            const keys = await chrome.storage.session.getKeys();
+            await chrome.storage.session.remove(keys.filter(k => /^blockedSession(?::\d{1,2})?$/.test(k)));
+            await chrome.storage.local.remove("blockedAllTime");
+            savedTotal = 0;
+          }
+          full = false;
+          lastBadgeCount = 0;
+          const tabs = (await chrome.tabs.query({})).filter(t => t.incognito === isPrivate);
+          await Promise.all(tabs.map(tab => Promise.all([
+            draw(tab.id,0),
+            chrome.tabs.sendMessage(tab.id,{type:"feed-cleared"},{frameId:0}).catch(()=>{})
+          ])));
+        });
+        queue = clear.catch(()=>{});
+        clear.then(()=>reply(true),()=>reply(false));
+        return true;
+      }
+    }
     if ((msg?.type === "private-block-count" || msg?.type === "private-block-stats") && isPrivate && sender.id === chrome.runtime.id &&
         sender.url === chrome.runtime.getURL("filters.html")) {
       queue.then(() => reply(msg.type === "private-block-stats"
@@ -126,7 +171,8 @@
         !msg.ids.every(id => typeof id === "string" && /^\d{1,20}$/.test(id))) return;
     if (msg.reasons !== undefined && (!Array.isArray(msg.reasons) || msg.reasons.length !== msg.ids.length ||
         !msg.reasons.every(reason => categories.has(reason)))) return;
-    record(msg.ids, msg.reasons).then(() => reply(true), () => reply(false));
+    if (full) { reply("full"); return; }
+    record(msg.ids, msg.reasons).then(() => reply(full ? "full" : true), () => reply(false));
     return true;
   });
   if (!isPrivate) {

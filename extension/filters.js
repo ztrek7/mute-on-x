@@ -9,14 +9,74 @@
     "a[href*=\"/status/\"],[data-slot=\"embedded-tweet-frame\"],[data-testid=\"tweetText\"],div.whitespace-pre-wrap[dir=\"auto\"]";
   const candidate = "article:is([data-testid=\"tweet\"],:has(" + postContent + ")):not(article article),[role=link][data-href*='/status/'] > article:not(article article)";
   const seenShares = new Map();
+  let priorFeed = new WeakMap();
+  let shareScope, pausedHere = false;
+  let trusted = new Set();
+  const popup = chrome.runtime.getURL("filters.html");
+  const labels = {hideAlertHeadlines:"alert headlines", hideEngagementBait:"engagement bait",
+    hideRepeatedText:"repeated lines", hideWithheldPayoff:"clickbait", hideAllCaps:"formatting",
+    hideNameEmoji:"name emoji", hideNameFlag:"name flags", hideDecorativeName:"decorative names",
+    hideNonEnglish:"language", hideRepeatShares:"repeat shares", usOnly:"non-US accounts",
+    hideUnverified:"unverified locations"};
+  function shareFeed() {
+    const tab = document.querySelector('main [role=tab][aria-selected=true], [role=main] [role=tab][aria-selected=true]');
+    return JSON.stringify([location.pathname, location.search, tab?.getAttribute("href"), tab?.textContent.trim()]);
+  }
+
+  // Keep offscreen representatives across virtual scrolling. Revoke one only
+  // when we see its ID again and it no longer qualifies for that source.
+  function resolveShares(rows) {
+    const mounted = new Map();
+    for (const row of rows) {
+      const {id, share} = row.post;
+      if (!id) continue;
+      if (!mounted.has(id)) mounted.set(id, new Set());
+      if (row.hide || row.pending || row.concealed) continue;
+      const keys = mounted.get(id);
+      keys.add("post:" + id);
+      if (share) keys.add(share.key);
+    }
+    for (const [key,id] of seenShares) {
+      if (mounted.has(id) && !mounted.get(id).has(key)) seenShares.delete(key);
+    }
+    const copies = new Set(), provisional = new Set();
+    for (const row of rows) {
+      const {id, share} = row.post;
+      if (!id || row.hide || row.concealed) continue;
+      if (copies.has(id) && !row.trusted) {
+        // One post mounted twice is not a second blocked post.
+        row.hide = true;
+        continue;
+      }
+      copies.add(id);
+      const own = "post:" + id;
+      const first = share && seenShares.get(share.key);
+      if (priorFeed.get(row.article) === id) continue;
+      if (row.pending) {
+        provisional.add(own);
+        if (share) provisional.add(share.key);
+        continue;
+      }
+      if (!row.trusted && share?.reactionOnly && first && first !== id) {
+        row.hide = true;
+        row.reason = "hideRepeatShares";
+        continue;
+      }
+      if (!seenShares.has(own) && !provisional.has(own)) seenShares.set(own, id);
+      if (share && !first && !provisional.has(share.key)) seenShares.set(share.key, id);
+    }
+    while (seenShares.size > 1024) seenShares.delete(seenShares.keys().next().value);
+  }
   let parsed = new WeakMap();
   let previousDecisions = new Map(), layoutDirty = true, hasPending = false, scrollTimer;
   const locations = new Map();
   let cacheReady = false, readingCache = false, pause, identityDeadline = 0;
   const languages = new WeakMap();
-  const settings = {usOnly: false, hideUnverified: false, hideNonEnglish: false, hideAllCaps: false, broadFormatting: false, hideEngagementBait: false, hideWithheldPayoff: false, hideRepeatedText: false, hideAlertHeadlines: false, hideRepeatShares: false};
+  const settings = {usOnly: false, hideUnverified: false, hideNonEnglish: false, hideAllCaps: false, broadFormatting: false, hideEngagementBait: false, hideWithheldPayoff: false, hideRepeatedText: false, hideAlertHeadlines: false, hideRepeatShares: false,
+    hideNameFlag: false, hideNameEmoji: false, hideDecorativeName: false};
+  const checksAuthorName = () => settings.hideNameFlag || settings.hideNameEmoji || settings.hideDecorativeName;
   const checksPostStyle = () => settings.hideAllCaps || settings.hideEngagementBait || settings.hideWithheldPayoff || settings.hideRepeatedText || settings.hideAlertHeadlines || settings.hideRepeatShares;
-  const anyFilterEnabled = () => settings.usOnly || settings.hideNonEnglish || checksPostStyle();
+  const anyFilterEnabled = () => settings.usOnly || settings.hideNonEnglish || checksPostStyle() || checksAuthorName();
   let timer, retry, working, style;
   let currentPath = location.pathname, seenFeed = false;
   let waitingFor, waitStarted;
@@ -35,7 +95,10 @@
     for (const record of records) {
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
       const owner = target?.closest("article");
-      if (record.attributeName === "alt" && !(settings.hideRepeatShares || settings.hideAlertHeadlines || settings.hideRepeatedText || (settings.hideAllCaps && settings.broadFormatting))) continue;
+      if (owner && record.type !== "attributes" && target.closest("time") &&
+          !target.closest('[data-testid="tweetText"],.whitespace-pre-wrap')) continue;
+      if (record.attributeName === "aria-selected" && !settings.hideRepeatShares) continue;
+      if (record.attributeName === "alt" && !(settings.hideNameFlag || settings.hideNameEmoji || settings.hideRepeatShares || settings.hideAlertHeadlines || settings.hideRepeatedText || (settings.hideAllCaps && settings.broadFormatting))) continue;
       if (record.attributeName === "aria-label") {
         if (!owner || !settings.hideNonEnglish) continue;
         if (!feedPosts.isTranslationLabel(record.oldValue) && !feedPosts.isTranslationLabel(target.getAttribute("aria-label"))) continue;
@@ -44,7 +107,7 @@
         if (owner) {
           const affectsStyle = checksPostStyle() && feedPosts.containsBodyText(target);
           const rowVisibility = owner === target && record.attributeName === "hidden";
-          if (!rowVisibility && !affectsStyle && !(settings.hideNonEnglish && feedPosts.visibilityAffectsLanguage(target))) continue;
+          if (!checksAuthorName() && !rowVisibility && !affectsStyle && !(settings.hideNonEnglish && feedPosts.visibilityAffectsLanguage(target))) continue;
         } else {
           const spacer = !target.childElementCount && target.parentElement?.hasAttribute("data-mox-compact");
           const viewerControls = profileLinks + "," + accountSwitcher;
@@ -61,7 +124,8 @@
         // while ignoring cosmetic changes such as hover and video progress.
         const wasBody = record.attributeName === "class" && /(?:^|\s)whitespace-pre-wrap(?:\s|$)/.test(record.oldValue || "");
         const isBody = target.classList.contains("whitespace-pre-wrap");
-        if (record.attributeName === "style" || wasBody === isBody) continue;
+        const bylineChanged = checksAuthorName() && (target.closest('[data-testid="User-Name"],a[href]') || target.querySelector('a[href]'));
+        if (!bylineChanged && (record.attributeName === "style" || wasBody === isBody)) continue;
       }
       changed = true;
       if (!owner || owner === target || record.type === "childList") layoutDirty = true;
@@ -89,11 +153,11 @@
   async function readCachedLocations(handles = []) {
     if (readingCache) return;
     readingCache = true;
-    const reader = viewer, previousPause = pause;
+    const version = generation, reader = viewer, previousPause = pause;
     handles.forEach(handle => requested.add(handle));
     try {
       const state = await chrome.runtime.sendMessage({type: "feed-location-snapshot", viewer, handles});
-      if (reader !== viewer) return;
+      if (reader !== viewer || version !== generation) return;
       const now = Date.now();
       if (!reader && state?.hasPersistent && !identityDeadline) {
         identityDeadline = now + 5000;
@@ -142,30 +206,39 @@
     showingLocationsHere = true;
     configure();
   }
+  function togglePause() {
+    pausedHere = !pausedHere;
+    generation++;
+    cancelPageTimer();
+    if (!pausedHere && settings.usOnly) grantBatch();
+    configure();
+  }
   function configure() {
-    if (!settings.usOnly) activeRead?.abort();
+    if (!settings.usOnly || pausedHere) activeRead?.abort();
 
     monitor.disconnect();
     parsed = new WeakMap();
     resetPagination();
-    if (settings.usOnly) void readCachedLocations();
-    if (anyFilterEnabled()) {
+    if (settings.usOnly && !pausedHere) void readCachedLocations();
+    if (anyFilterEnabled() || pausedHere) {
       monitor.observe(document, {
         childList: true,
         subtree: true,
         characterData: true,
         attributes: true,
         attributeOldValue: true,
-        attributeFilter: ["href", "data-href", "lang", "data-testid", "data-slot", "title", "dir", "role", "class", "style", "alt", "aria-label", "aria-hidden", "hidden"]
+        attributeFilter: ["href", "data-href", "lang", "data-testid", "data-slot", "title", "dir", "role", "class", "style", "alt", "aria-label", "aria-hidden", "hidden", "aria-selected"]
       });
     }
     schedule();
   }
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !Object.keys(settings).some(k => k in changes)) return;
+    if (area !== "local") return;
+    if (changes.trustedAccounts) trusted = new Set(changes.trustedAccounts.newValue || []);
+    if (!changes.trustedAccounts && !Object.keys(settings).some(k => k in changes)) return;
     for (const k of Object.keys(settings))
       if (k in changes) settings[k] = changes[k].newValue === true;
-    if (changes.hideRepeatShares) seenShares.clear();
+    if (changes.hideRepeatShares) { seenShares.clear(); priorFeed = new WeakMap(); }
     if (changes.usOnly) showingLocationsHere = false;
     if (changes.usOnly?.newValue === true) {
       cacheReady = false;
@@ -175,13 +248,14 @@
     }
     configure();
   });
-  chrome.storage.local.get(settings).then(initial => {
+  chrome.storage.local.get({...settings, trustedAccounts:[]}).then(({trustedAccounts,...initial}) => {
+    trusted = new Set(trustedAccounts);
     Object.assign(settings, initial);
     if (settings.usOnly) grantBatch();
     configure();
   });
   document.addEventListener("visibilitychange", () => {
-    if (chrome.runtime?.id && !document.hidden && settings.usOnly) void readCachedLocations();
+    if (chrome.runtime?.id && !document.hidden && settings.usOnly && !pausedHere) void readCachedLocations();
     schedule();
   });
   window.navigation?.addEventListener("currententrychange", schedule);
@@ -197,7 +271,7 @@
     }, 150);
   }, {capture:true, passive:true});
   function readingInput(event) {
-    if (!event.isTrusted || document.hidden || !settings.usOnly) return false;
+    if (!event.isTrusted || document.hidden || pausedHere || !settings.usOnly) return false;
     const el = event.target;
     if (!(el instanceof Element)) return false;
     const controls = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),aside,nav,[role=dialog],[role=complementary]';
@@ -229,7 +303,7 @@
     }
   }, {capture: true, passive: true});
   function advance() {
-    if (!canCheckMore || activePause()) return false;
+    if (pausedHere || !canCheckMore || activePause()) return false;
     grantBatch();
     userAdvance = true;
     return true;
@@ -237,34 +311,75 @@
   // A parsed post is disposable when X recycles a row. The worker deduplicates
   // the numeric status ID across documents and tabs before acknowledging it.
   const reported = new Set(), pendingBlocks = new Map();
-  let sendingBlocks = false, retryBlocks;
+  let clearedPosts = new WeakSet(), statsGeneration = 0;
+  let sendingBlocks = false, retryBlocks, statsFull = false, failedSends = 0;
   async function sendBlocks() {
-    if (sendingBlocks || retryBlocks || !pendingBlocks.size) return;
+    if (sendingBlocks || retryBlocks || statsFull || !pendingBlocks.size) return;
     sendingBlocks = true;
+    const sentAt = statsGeneration;
     const ids = [];
     for (const id of pendingBlocks.keys()) {
       ids.push(id);
       if (ids.length === 200) break;
     }
     try {
-      if (!await chrome.runtime.sendMessage({type:"posts-blocked", ids, reasons:ids.map(id => pendingBlocks.get(id))})) throw new Error();
+      const result = await chrome.runtime.sendMessage({type:"posts-blocked", ids, reasons:ids.map(id => pendingBlocks.get(id))});
+      if (sentAt !== statsGeneration) return;
+      if (result === "full") { statsFull = true; pendingBlocks.clear(); schedule(); return; }
+      if (result !== true) throw new Error();
+      failedSends = 0;
       for (const id of ids) {
         pendingBlocks.delete(id);
         reported.add(id);
       }
       while (reported.size > 2048) reported.delete(reported.values().next().value);
     } catch {
-      if (chrome.runtime.id) retryBlocks = setTimeout(() => { retryBlocks = null; void sendBlocks(); }, 5000);
-      else pendingBlocks.clear();
+      if (sentAt !== statsGeneration) return;
+      if (chrome.runtime.id && ++failedSends < 4) retryBlocks = setTimeout(() => { retryBlocks = null; void sendBlocks(); }, 5000);
+      else { statsFull = true; pendingBlocks.clear(); schedule(); }
     } finally {
       sendingBlocks = false;
+      if (sentAt !== statsGeneration) schedule();
     }
     if (pendingBlocks.size && !retryBlocks) void sendBlocks();
   }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-    if (msg.type === "feed-metrics") reply({...aboutMetrics, firstUsMs, canCheckMore});
+    if (!msg || sender.id !== chrome.runtime.id) return;
+    if (msg.type === "feed-cleared" && sender.url === chrome.runtime.getURL("background-v2.js")) {
+      generation++;
+      activeRead?.abort();
+      locations.clear();
+      requested.clear();
+      seenShares.clear();
+      statsGeneration++;
+      reported.clear();
+      pendingBlocks.clear();
+      clearedPosts = new WeakSet();
+      for (const [article,hide] of previousDecisions) {
+        if (hide && parsed.has(article)) clearedPosts.add(parsed.get(article));
+      }
+      clearTimeout(retryBlocks);
+      retryBlocks = null;
+      statsFull = false;
+      failedSends = 0;
+      schedule();
+      reply(true);
+      return;
+    }
+    if (msg.type !== "read-account" && sender.url !== popup) return;
+    if (msg.type === "feed-metrics") reply({...aboutMetrics, firstUsMs, canCheckMore, pausedHere, showingLocationsHere});
+    if (msg.type === "feed-toggle") { togglePause(); reply(true); }
+    if (msg.type === "feed-show-locations") {
+      if (showingLocationsHere) {
+        showingLocationsHere = false;
+        settings.usOnly = true;
+        grantBatch();
+        configure();
+      } else showLocationsHere();
+      reply(true);
+    }
     if (msg.type === "read-account") {
-      if (!settings.usOnly || activeRead || msg.viewer !== viewer || !working || waitingFor !== msg.key) {
+      if (sender.url !== chrome.runtime.getURL("background-v2.js") || pausedHere || !settings.usOnly || activeRead || msg.viewer !== viewer || !working || waitingFor !== msg.key) {
         reply({outcome: "cancelled"});
         return;
       }
@@ -319,10 +434,15 @@
     if (item?.signature !== signature) {
       item = {signature, bodies, hidden: false, pending: true};
       languages.set(article, item);
-      feedPosts.nonEnglish(bodies)
-        .then(result => {
+      const result = feedPosts.nonEnglish(bodies);
+      if (typeof result === "boolean") {
+        item.hidden = result;
+        item.pending = false;
+        return result;
+      }
+      result.then(hidden => {
           if (languages.get(article) === item) {
-            item.hidden = result;
+            item.hidden = hidden;
             item.pending = false;
             schedule();
           }
@@ -416,11 +536,21 @@
       pause = null;
       cacheReady = false;
       resetPagination();
-      if (settings.usOnly) void readCachedLocations();
+      if (settings.usOnly && !pausedHere) void readCachedLocations();
     }
     const feed =
       !/^\/(?:settings|login|messages|compose|i\/(?:flow|jf|chat|grok)|[^/]+\/about)(?:\/|$)/i.test(currentPath);
-    const enabled = feed && anyFilterEnabled();
+    const enabled = feed && !pausedHere && anyFilterEnabled();
+    if (settings.hideRepeatShares && !pausedHere) {
+      const scope = shareFeed();
+      if (shareScope !== scope) {
+        seenShares.clear();
+        priorFeed = new WeakMap();
+        // SPA navigation often precedes removal of the previous timeline.
+        for (const article of previousDecisions.keys()) priorFeed.set(article, parsed.get(article)?.id);
+        shareScope = scope;
+      }
+    }
     if (enabled && !style?.isConnected) {
       style = document.createElement("style");
       style.textContent = feedLayout.stylesheet;
@@ -432,7 +562,7 @@
     let shown = 0, confirmedUs = 0, detecting = false;
     let next, waiting = 0, unchecked = 0, pausedRows = 0, unavailable = 0, other = 0, expiry = gate?.until ?? Infinity;
     const posts = enabled ? document.querySelectorAll(candidate) : [];
-    const decisions = new Map();
+    const decisions = new Map(), rows = [], reasons = new Set();
     const pending = new Map();
     const handles = new Set();
     for (const article of posts) {
@@ -443,11 +573,17 @@
       }
       const {authors, bodies, translated} = post;
 
+      const allowed = trusted.has(post.outerAuthor);
+      if (allowed) {
+        rows.push({article, post, hide:false, trusted:true, concealed:!!article.closest('[hidden],[aria-hidden="true"]')});
+        continue;
+      }
       let reason = post.styleReason;
       if (!reason && settings.hideNonEnglish && (translated || checkLanguage(article, bodies))) reason = "hideNonEnglish";
       let hide = !!reason;
-      const languagePending = settings.hideNonEnglish && !translated && languages.get(article)?.pending;
+      const languagePending = !post.styleReason && settings.hideNonEnglish && !translated && languages.get(article)?.pending;
       detecting ||= languagePending;
+      let awaiting = !!languagePending;
       if (settings.usOnly && !hide) {
         const results = authors.map(handle => {
           if (!handle) return "unknown";
@@ -468,6 +604,7 @@
         const unverified = results.includes("unverified");
         const missing = paused || unverified || results.includes("unknown");
         const unresolved = results.indexOf("pending");
+        awaiting ||= unresolved !== -1;
         if (paused && !otherCountry) pausedRows++;
         else if (missing && (settings.hideUnverified || !otherCountry)) unavailable++;
         else if (otherCountry) other++;
@@ -480,28 +617,14 @@
         else if (settings.hideUnverified && unverified) reason = "hideUnverified";
         hide = otherCountry || (settings.hideUnverified && (missing || unresolved !== -1));
       }
-      if (!hide && settings.hideRepeatShares && post.id &&
-          !article.closest('[hidden],[aria-hidden="true"]') &&
-          (article.closest("[data-mox-hide]") || article.checkVisibility())) {
-        const share = post.share;
-        const first = share && seenShares.get(share.key);
-        if (share?.reactionOnly && first && first !== post.id) {
-          reason = "hideRepeatShares";
-          hide = true;
-        } else {
-          if (!seenShares.has("post:" + post.id)) seenShares.set("post:" + post.id, post.id);
-          if (share && !first) seenShares.set(share.key, post.id);
-          while (seenShares.size > 1024) seenShares.delete(seenShares.keys().next().value);
-        }
-      }
-      // Leave an already concealed site row alone. Its later reveal will be
-      // observed, and a row we collapsed remains eligible for a late ID.
-      if (hide && (article.closest("[hidden]") ||
-          (!article.closest("[data-mox-hide]") && !article.checkVisibility()))) {
-        hide = false;
-        reason = null;
-      }
-      if (reason && post.id && !reported.has(post.id) && !pendingBlocks.has(post.id)) pendingBlocks.set(post.id, reason);
+      const concealed = (hide || settings.hideRepeatShares) && (article.closest('[hidden],[aria-hidden="true"]') ||
+        (!article.closest("[data-mox-hide]") && !article.checkVisibility()));
+      rows.push({article,post,hide:hide && !concealed, reason:concealed ? null : reason, pending:awaiting, concealed});
+    }
+    if (settings.hideRepeatShares && rows.length) resolveShares(rows);
+    for (const {article,post,hide,reason} of rows) {
+      if (reason) reasons.add(labels[reason]);
+      if (!statsFull && reason && post.id && !clearedPosts.has(post) && !reported.has(post.id) && !pendingBlocks.has(post.id)) pendingBlocks.set(post.id, reason);
       decisions.set(article, hide);
       if (!hide) shown++;
     }
@@ -589,6 +712,8 @@
       if (ready && unchecked) counts.push(unchecked + " awaiting another batch · Scroll or choose Check more posts");
       if (noMatches) counts.push("No matches in the loaded posts");
     }
+    if (statsFull) counts.push("Counts paused. Clear history in Details or restart.");
+    if (reasons.size) counts.push("Hidden by " + [...reasons].join(", "));
     if (enabled && !posts.length && settings.usOnly && (seenFeed || currentPath === "/home")) {
       counts.push("No loaded posts to verify. Choose Show all locations to restore the feed.");
     }
@@ -605,8 +730,12 @@
       counts.push("Next check at " + new Date(gate.until).toLocaleTimeString());
     }
     const main = document.querySelector("main,[role=main]");
-    const hint = settings.usOnly && settings.hideUnverified && enabled && !shown && counts.length ? "US-only · " + counts.join(" · ") : "";
-    emptyFeedHint.update(main, hint, canCheckMore, advance, showLocationsHere);
+    const strict = settings.usOnly && settings.hideUnverified;
+    const empty = enabled && !shown && (posts.length || strict && counts.length);
+    const hint = pausedHere && feed ? "Filters paused in this tab until reload" :
+      empty ? (strict ? "US-only · " : "") + counts.join(" · ") : "";
+    emptyFeedHint.update(main, hint, canCheckMore, advance, showLocationsHere, togglePause, strict, pausedHere);
+    if (pausedHere) counts.push("Filters paused in this tab until reload");
     if (showingLocationsHere && feed) counts.push("Showing all locations in this tab until reload");
     status = counts.join(" · ");
     checkPageEnd(posts, paginate && noMatches);

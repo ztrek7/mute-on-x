@@ -67,11 +67,12 @@ module.exports = async function ({source, observer, until}) {
   await observer.evaluate(() => chrome.action.openPopup());
   await until(() => observer.evaluate(() => {
     const popup = chrome.extension.getViews({type:"popup"})[0];
-    if (!popup || popup.innerWidth < 420) return false;
+    if (!popup || popup.innerWidth < 350) return false;
     const doc = popup.document;
+    if (doc.querySelector("#pause").getBoundingClientRect().bottom > popup.innerHeight) return false;
     if (!doc.querySelector("#hideUnverified:not(:disabled)") || doc.querySelector("#countryOptions").hidden) return false;
     if (doc.documentElement.scrollWidth > popup.innerWidth) return false;
-    return [...doc.querySelectorAll(".rule > span:not(.number)")].every(label => {
+    return [...doc.querySelectorAll(".rule > span:not(.number)")].filter(label=>label.checkVisibility()).every(label => {
       const range = doc.createRange();
       range.selectNodeContents(label.firstChild);
       return range.getClientRects().length === 1;

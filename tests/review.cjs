@@ -27,6 +27,11 @@ exports.serveReview = (req, res, visits) => {
 };
 
 exports.runReview = async ({source, observer, until, visits, restart}, scenario) => {
+  if (["regression", "profile", "controls"].includes(scenario)) return require("./regression.cjs")({source, observer, until, visits}, scenario);
+  if (scenario === "author-names") {
+    await observer.locator("#author > summary").click();
+    return require("./author-names.cjs")({source, observer, until});
+  }
   if (["count-location", "count-identity", "count-links"].includes(scenario)) return require("./hide-count.cjs")({source,observer,until}, scenario);
   if (scenario === "post-style") return require("./post-style.cjs")({source, observer, until, restart, visits});
   if (scenario === "categories") return require("./categories.cjs")({source, observer, until});

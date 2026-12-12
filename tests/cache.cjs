@@ -11,16 +11,19 @@ const path = require("node:path");
     get: async key => ({[key]:structuredClone(obj[key])}),
     set: async values => Object.assign(obj, structuredClone(values))
   }]));
-  const chrome = {storage,runtime:{onMessage:{addListener:fn=>receive=fn}},tabs:{
+  const chrome = {storage,extension:{inIncognitoContext:false},runtime:{id:"test",onMessage:{addListener:fn=>receive=fn}},tabs:{
     sendMessage:async (_,msg)=>{ reads++; return {outcome,viewer:msg.viewer,id:"111"}; }
   }};
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,"../extension/location-cache.js"),"utf8"), {
     chrome, crypto:globalThis.crypto, TextEncoder, console, setTimeout, clearTimeout,
     Date:class extends Date {static now(){return now;}}
   });
-  const lookup = (viewer,key,tab=1,incognito=false) => new Promise(resolve=> receive({
-    type:"feed-location",handle:key.split("@")[0],key,viewer
-  },{tab:{id:tab,incognito},origin:"https://x.com",frameId:0,documentId:"doc"+tab},resolve));
+  const lookup = (viewer,key,tab=1,incognito=false) => new Promise(resolve=> {
+    chrome.extension.inIncognitoContext = incognito;
+    receive({
+      type:"feed-location",handle:key.split("@")[0],key,viewer
+    },{id:"test",tab:{id:tab,incognito},origin:"https://x.com",frameId:0,documentId:"doc"+tab},resolve);
+  });
   await Promise.all([lookup("alice","sample"),lookup("alice","sample",2)]);
   assert.equal(reads,1);
   now+=2000; await lookup("bob","sample",2); assert.equal(reads,2);
@@ -51,6 +54,18 @@ const path = require("node:path");
   now++;
   assert.equal((await lookup("alice","temporary")).result,"us");
   assert.equal(reads,afterFailure+1);
+  const sender={id:"test",tab:{id:1,incognito:false},frameId:0,documentId:"fixture",origin:"https://x.com"};
+  const snapshot={type:"feed-location-snapshot",viewer:"alice",handles:["sample"]};
+  for (const [msg,from] of [[snapshot,{...sender,id:"other"}],[{...snapshot,handles:"sample"},sender],
+    [{...snapshot,handles:Array(401).fill("sample")},sender],[{...snapshot,viewer:"bad handle"},sender]]) {
+    assert.equal(receive(msg,from,()=>assert.fail("unexpected reply")),undefined);
+  }
+  const saved=JSON.stringify(data.local.feedVerifiedLocations);
+  data.local.sessionLocations=true;
+  now+=2000;
+  await lookup("alice","sessiononly");
+  assert.equal(JSON.stringify(data.local.feedVerifiedLocations),saved);
+  console.log("PASS session-only mode and message validation");
   console.log("PASS transient author retries once after its two-minute session entry expires");
   console.log("PASS cache isolation, in-flight sharing, private session-only results, expiry and 400-entry bound");
 })().catch(error=>{console.error(error);process.exitCode=1;});

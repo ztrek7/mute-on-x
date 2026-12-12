@@ -137,13 +137,15 @@ const feedLayout = (() => {
     const anchors = captureReadingPositions(decisions, hidden, revealing, active, preservePosition);
     // Drop stale marks on detached/recycled nodes as well as visible ones.
     for (const row of marked) if (!hidden.has(row)) { row.removeAttribute(hide); marked.delete(row); }
+    // Read the whole batch before writing display:none. Interleaving these
+    // forced one layout per rejected cell on a recycled virtual timeline.
+    const additions = [];
     for (const row of hidden) {
-      if (!row.hasAttribute(hide)) {
-        hiddenHeights.set(row, row.getBoundingClientRect().height);
-        row.setAttribute(hide, "");
-      }
+      if (!row.hasAttribute(hide)) additions.push(row);
       marked.add(row);
     }
+    for (const row of additions) hiddenHeights.set(row, row.getBoundingClientRect().height);
+    for (const row of additions) row.setAttribute(hide, "");
     for (const group of groups) {
       if (!active.has(group)) {
         group.removeAttribute(groupMark);

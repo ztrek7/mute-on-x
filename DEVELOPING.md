@@ -17,6 +17,11 @@ Set `BROWSER_BIN` to the absolute executable path of an extension-capable deskto
 For the actual browser menu and worker wakeup, run `npm run test:native` on Linux with Python 3, Xvfb and xvfb-run, xauth, X11 and XTest libraries, ImageMagick’s `import`, Tesseract with English data, and working fonts. The test opens its own virtual display. The private-window scenario enables incognito access only in its temporary profile. Examples of focused runs:
 
 ```sh
+node tests/fixture.cjs --review=regression
+node tests/fixture.cjs --review=controls
+node tests/fixture.cjs --review=author-names
+node tests/fixture.cjs --review=blocked-stats
+node tests/fixture.cjs --review=profile
 node tests/fixture.cjs --review=categories
 node tests/fixture.cjs --review=repeat-shares
 node tests/fixture.cjs --review=post-style
@@ -31,7 +36,9 @@ node tests/fixture.cjs --review=background-feed
 
 The fixtures verify simulated X responses. Live signed-in muting, account-location access, and store installation require separate verification.
 
-The mute command uses the first-party web client’s list and create operations. The classic client uses x.com and the newer client uses api.x.com with browser CORS. The form body carries the literal term, three surfaces, an empty notification exclusion and an empty duration for forever. A streamed upload requires HTTP/2 or later and prevents Chromium from replaying a buffered POST when a connection drops. An initial list GET returning 404 or 410 hands off to X’s native form in a foreground tab. Only that tab can claim the term, once, in memory. The user confirms the native Save. Other failures end the operation. The extension never retries a write. Readback requires the exact normalized term in X’s returned list. These web-client operations can change independently of the extension. [X’s mute options](https://help.x.com/en/using-x/advanced-x-mute-options) · [X’s settings client code for this release](https://abs.twimg.com/x-web/x-web/assets/DhVIw56N.js)
+The mute command only opens the native [X muted-word form](https://help.x.com/en/using-x/advanced-x-mute-options). A right-click capture is single-use. The background worker hands the term to that specific tab in memory for up to 30 seconds. Only a person choosing Save in X can submit it. The test form records a fixture-only save and verifies cancellation before Save. No developer-operated service receives the term.
+
+The versioned worker filename prevents a same-path unpacked upgrade from reusing an older background worker. Keep its URL synchronized with sender checks in capture.js and filters.js. Each worker start reconciles the existing context menu by ID. Test upgrades with the previous extracted release and a fresh profile. Session counts restart while saved preferences and regular lifetime totals persist.
 
 ## Package
 
@@ -42,4 +49,4 @@ npm run package
 npm run verify:package
 ```
 
-The packager reads Git objects from HEAD, uses the manifest version in the filename, and writes an unsigned ZIP and SHA-256 sidecar under `dist/`. It rejects staged or unstaged changes to tracked extension files or the project license. Each ZIP contains the tracked runtime and a verbatim copy of the root `LICENSE`. ZIP entries use sorted names, fixed metadata and stored bytes for reproducibility. Verification compares the complete archive and checksum against a fresh reconstruction. To install the candidate, extract the ZIP in an empty directory and load that directory as unpacked. The publisher-facing listing and privacy policy live in `distribution/`.
+The packager reads Git objects from HEAD, uses the manifest version in the filename, and writes an unsigned ZIP and SHA-256 sidecar under `dist/`. It rejects staged or unstaged changes to tracked extension files or the project license. Each ZIP contains the tracked runtime and a verbatim copy of the root `LICENSE`. ZIP entries use sorted names, fixed metadata and level-9 DEFLATE compression. Different zlib versions can produce different compressed bytes, so compare the extracted file hashes as well. Verification compares the complete archive and checksum against a fresh reconstruction. To install the candidate, extract the ZIP in an empty directory and load that directory as unpacked. The publisher-facing listing and privacy policy live in `distribution/`.

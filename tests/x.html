@@ -6,16 +6,15 @@
 const main = document.querySelector("main");
 if (location.pathname === "/home") {
   main.innerHTML = '<p>Explore <span id="word">nebula</span> above <span id="phrase">blue mountains</span>. Find <a href="/tag">#夜空</a>. <span id="duration">Forever</span></p><p id="blank" style="width:500px">left</p>';
+  main.insertAdjacentHTML("beforeend", '<input type="password" value="synthetic"><textarea>selected phrase</textarea>');
 } else if (location.pathname === "/settings/add_muted_keyword") {
-  setTimeout(() => {
-    main.innerHTML = '<input type="text" name="keyword"><button disabled>Save</button>';
-    const field = main.querySelector("input"), save = main.querySelector("button");
-    field.oninput = () => { save.disabled = !field.value; };
-    save.onclick = async () => {
-      await fetch("/fixture/native-save", {method: "POST", body: field.value});
-    };
-  }, 80);
-} else {
-  main.innerHTML = "<h1>Sign in to X</h1>";
+  main.innerHTML = '<section><h1>Add muted word</h1><input name="keyword" maxlength="140"><label><input type="checkbox" checked>Home timeline</label><label><input type="checkbox">Notifications</label><select><option>7 days</option><option>Forever</option></select><button disabled>Save</button></section>';
+  const input = main.querySelector('[name="keyword"]');
+  const save = main.querySelector("button");
+  input.oninput = () => { save.disabled = !input.value; };
+  save.onclick = () => fetch("/fixture/save", {method: "POST", body: JSON.stringify({
+    term: input.value, checks: [...main.querySelectorAll('[type="checkbox"]')].map(c => c.checked),
+    duration: main.querySelector("select").value
+  })});
 }
 </script>

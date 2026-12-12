@@ -180,8 +180,14 @@ module.exports.privateWindow = async function ({source, observer, until}) {
   const privateWorker = await connectTarget((await targets()).find(t =>
     t.type === "service_worker" && t.browserContextId === privatePage.context));
   await privateWorker.evaluate(({url,id}) => handleMenu({menuItemId:"mute-on-x",pageUrl:url,frameId:0},{id}), {url:mutePage,id:privateTab});
-  await until(async () => (await doc.command("Accessibility.getFullAXTree", {})).nodes.some(n =>
-    n.role.value === "StaticText" && n.name.value.includes("Confirmed “nebula”")), "private account save confirmed");
+  const review = await until(async () => (await targets()).find(t =>
+    t.type === "page" && t.url === "https://x.com/settings/add_muted_keyword" &&
+    t.browserContextId === privatePage.context), "private review tab opened");
+  const form = await connectTarget(review);
+  await until(async () => await form.evaluate(() => document.querySelector('[name="keyword"]')?.value === "nebula"),
+    "private form prefilled");
+  await cdp.send("Target.closeTarget", {targetId:review.targetId});
+  await until(async () => !(await targets()).some(t => t.targetId === review.targetId), "private review cancelled");
   assert.equal(await doc.evaluate(() => location.href), mutePage);
   assert.deepEqual((await targets()).filter(t => t.type === "page").map(t => t.targetId).sort(), pagesBefore);
   await navigate("https://x.com/fixture/feed");
@@ -217,6 +223,8 @@ module.exports.privateWindow = async function ({source, observer, until}) {
   await privateFeed.evaluate(html => document.querySelector("main").insertAdjacentHTML("beforeend", html),
     post("792", "sample", "🚨 Update.<br>Check the spare cable.<br>Check the spare cable.<br>Check the spare cable."));
   await until(async () => (await fresh.evaluate(readCount)) === "3", "overlapping style matches count once in private");
+  assert.equal(await fresh.evaluate(() => chrome.runtime.sendMessage({type:"clear-history"})),true);
+  await until(async () => (await fresh.evaluate(readCount)) === "0", "private clear resets private statistics");
   assert.equal(await regularBadge(), "4");
   assert.deepEqual(await popup.evaluate(() => chrome.storage.local.get("blockedAllTime")), {blockedAllTime:4});
   assert.deepEqual(await sharedKeys(), []);

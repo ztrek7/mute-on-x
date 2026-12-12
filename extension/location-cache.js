@@ -1,7 +1,7 @@
 // Only an explicit public country/region pair enters the persistent cache.
 // Viewer/author pairs are salted per installation; raw handles, URLs, text,
 // and individual misses never enter the on-disk cache.
-(() => {
+const clearLocationHistory = (() => {
   const inflight = new Map();
   const cadence = 1500;
   const diskKey = "feedVerifiedLocations";
@@ -24,12 +24,14 @@
     return Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
   }
   async function diskLookup(viewer, handles) {
+    if ((await chrome.storage.local.get("sessionLocations")).sessionLocations) return [];
     const cache = (await chrome.storage.local.get(diskKey))[diskKey];
     if (cache?.schema !== 2) return [];
     return Promise.all(
       handles.map(async handle => [handle, cache.entries[await fingerprint(cache.salt, viewer, handle)]]));
   }
   async function saveDisk(viewer, handle, item) {
+    if ((await chrome.storage.local.get("sessionLocations")).sessionLocations) return;
     const cache = (await chrome.storage.local.get(diskKey))[diskKey] || {salt: crypto.randomUUID()};
     const entries = fresh(cache.schema === 2 ? cache.entries : {}, Date.now());
     const hash = await fingerprint(cache.salt, viewer, handle);
@@ -100,6 +102,7 @@
   async function commit(msg, sender, token, visit) {
     const {state, entries, save} = await stateFor(sender, msg.viewer);
     if (token && state.lease?.token !== token) return {retry: cadence, visited: true};
+    const cleared = state.lease?.cleared;
     if (token) delete state.lease;
     const now = Date.now(), outcome = visit.outcome;
     const known = outcome === "us" || outcome === "other";
@@ -125,6 +128,10 @@
     }
     if (outcome === "cancelled") item.until = now + 30_000;
     if (cooldown && !known && outcome !== "unavailable") item.until = cooldown.until;
+    if (cleared) {
+      await save();
+      return {retry:cadence, visited:true};
+    }
     entries.delete(msg.key);
     entries.set(msg.key, item);
     while (entries.size > 400) entries.delete(entries.keys().next().value);
@@ -159,8 +166,10 @@
     return job;
   }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-    if (sender.origin !== "https://x.com" || sender.frameId !== 0 || !sender.tab || !sender.documentId) return;
+    if (!msg || sender.id !== chrome.runtime.id || sender.tab?.incognito !== chrome.extension.inIncognitoContext ||
+        (msg.viewer !== null && !valid(msg.viewer)) || sender.origin !== "https://x.com" || sender.frameId !== 0 || !sender.tab || !sender.documentId) return;
     if (msg.type === "feed-location-snapshot") {
+      if (!Array.isArray(msg.handles) || msg.handles.length > 400 || !msg.handles.every(validKey)) return;
       serial(async () => {
         const {state, entries} = await stateFor(sender, msg.viewer);
         if (valid(msg.viewer) && !sender.tab.incognito) {
@@ -175,12 +184,23 @@
       return true;
     }
     if (!valid(msg.handle)) return;
-    msg.key ||= msg.handle;
     if (!validKey(msg.key) || msg.key.split("@")[0] !== msg.handle) return;
     if (msg.type === "feed-location")
       lookup(msg, sender).then(reply, () => reply(null));
     else
       return;
     return true;
+  });
+  // Keep the budget, pacing and cooldown. Marking an active lease
+  // prevents a late response from repopulating an erased cache.
+  return () => serial(async () => {
+    const privateWindow = chrome.extension.inIncognitoContext;
+    const key = privateWindow ? "feedPrivateLocationCache" : "feedLocationCache";
+    const state = (await chrome.storage.session.get(key))[key] || {};
+    delete state.entries;
+    delete state.scope;
+    if (state.lease) state.lease.cleared = true;
+    await chrome.storage.session.set({[key]:state});
+    if (!privateWindow) await chrome.storage.local.remove(diskKey);
   });
 })();

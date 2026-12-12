@@ -1,5 +1,9 @@
 (() => {
-  let capture;
+  let capture, captureTimeout;
+  function forgetCapture() {
+    clearTimeout(captureTimeout);
+    capture = null;
+  }
   let notice;
   let noticeTimer;
   const messages = [];
@@ -32,7 +36,7 @@
 
   window.addEventListener("contextmenu", event => {
     if (!event.isTrusted) return;
-    capture = null;
+    forgetCapture();
     const el = event.target;
     if (!(el instanceof Element) || el.closest('input[type="password"]')) return;
     let selected = "";
@@ -50,9 +54,10 @@
       }
       word = wordAt(event);
     }
+    captureTimeout = setTimeout(forgetCapture, 60_000);
     capture = { selected, field, word, url: location.href, time: performance.now() };
   }, true);
-  window.addEventListener("pagehide", () => { capture = null; });
+  window.addEventListener("pagehide", forgetCapture);
 
   function dismissNotice() {
     clearTimeout(noticeTimer);
@@ -117,17 +122,17 @@
         const field = fields[0];
         stop();
         if (field.value || (field.maxLength >= 0 && term.length > field.maxLength)) {
-          formNotice("Review the word and settings, then choose Save in X.");
+          formNotice("Check the word, where to mute it and for how long. Choose Save in X to confirm.");
           return;
         }
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, term);
         field.dispatchEvent(new Event("input", {bubbles:true}));
-        formNotice("Review the word and settings, then choose Save in X.");
+        formNotice("Check the word, where to mute it and for how long. Choose Save in X to confirm.");
       }
       const observer = new MutationObserver(schedule);
       const timeout = setTimeout(() => {
         stop();
-        if (location.href === path) formNotice("Enter “" + term + "” in X’s muted-word form and choose Save.");
+        if (location.href === path) formNotice("Enter “" + term + "” and check scope and duration before saving.");
       }, 12_000);
       observer.observe(document, {subtree:true, childList:true, attributes:true,
         attributeFilter:["name","type","hidden","style","class","disabled","readonly"]});
@@ -137,6 +142,7 @@
   }
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (!message || sender.url !== chrome.runtime.getURL("background-v2.js")) return;
     if (message.type === "native-form-error" && sender.id === chrome.runtime.id && message.pageUrl === location.href) {
       formNotice("Couldn’t open X’s Add muted word form. You can add the word from X’s muted-word settings.");
       return;
@@ -144,7 +150,7 @@
     if (message.type !== "mute-selection" || sender.id !== chrome.runtime.id ||
         window !== window.top || location.origin !== "https://x.com" || message.pageUrl !== location.href) return;
     const last = capture;
-    capture = null;
+    forgetCapture();
     let term = "";
     if (last && last.url === location.href && last.url === message.pageUrl &&
         performance.now() - last.time <= 60_000) {
@@ -168,18 +174,8 @@
       respond(true);
       return;
     }
-    saveMutedWord(term, message.pageUrl).then(text => {
-      display(text);
-      respond(true);
-    }, error => {
-      if (error === nativeMuteFormNeeded && location.href === message.pageUrl) {
-        display("Finish muting in X’s Add muted word form. Review the settings and choose Save.");
-        respond({nativeTerm: term});
-      } else {
-        display(error.message || "The X page changed. Choose Mute on X again.", true);
-        respond(true);
-      }
-    });
-    return true;
+    const result = reviewMutedWord(term);
+    if (result.error) display(result.error, true);
+    respond(result);
   });
 })();

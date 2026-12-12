@@ -1,15 +1,17 @@
 # Mute on X distribution
 
-Build the current release from the checkout root with `npm run package` and check its contents with `npm run verify:package`. The unsigned ZIP and SHA-256 checksum are in `dist/`. The ZIP contains the extension runtime. Listing text and the privacy page are maintained here. [Build and test instructions](../DEVELOPING.md)
+Use [the build and verification instructions](../DEVELOPING.md#package) to generate the unsigned ZIP and SHA-256 sidecar. The [privacy notice](listing/privacy.html) describes the 2.0.0 release. The [hosted policy](https://www.hoosiergeekworks.com/apps/mute-on-x/privacy) also covers users of the previous release. Review the [store privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) whenever data handling changes.
 
-Supply the publisher’s verified contact details. Host the [privacy policy](listing/privacy.html) at a publicly accessible HTTPS URL, enter it on the Privacy tab, and review and certify the data disclosures. The policy describes muted-word submission, the optional feed filters, the ct0 cookie used for the mute and location requests as X’s CSRF header, X-only network use, and the filter and count data stored in the browser. All executable code is in the package. [Privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy)
+## Listing description
 
-**Listing description**
+Right-click a word or select a phrase on x.com and choose Mute on X. Review the word, scope and duration in the new X tab. Choose Save in X to confirm, or close the tab to cancel. Your original feed stays open.
 
-Right-click a word on x.com, or select a phrase and right-click it. Choose **Mute on X**. If X’s **Add muted word** form opens in a new tab, review the prefilled word, scope, and duration. Click **Save** in X to confirm. Closing the form before saving cancels this mute. Your original feed stays open. When the extension can check and save the word directly, you’ll see confirmation on the feed instead.
+Choose which posts to hide. Filter repeat shares, engagement bait, clickbait, repeated lines, alert headlines, excessive formatting, non-English text and selected display-name styles. Keep posts from trusted handles. Pause filtering in one tab, see why posts were hidden or clear counts and cached results in Details.
 
-The popup can hide repeated shares, engagement bait, withheld-answer clickbait, shouting and formatting spam, repeated lines, alert headlines, non-English posts, and posts from non-US or unverified locations. Each filter is optional and shows its own session count. Repeat shares compares article links and quoted post IDs in tab memory and keeps shares that add commentary. The location filter requests account-location labels from X. The other filters run locally.
+All filters start off. Feed checks run locally unless you enable country checks, which send author handles to X using your signed-in session. Country labels can be missing or inaccurate. Filters may hide real news or alerts. Prefilling a mute also exposes the selected term to X before you save.
 
-**Single purpose and permissions**
+Mute on X is open source under the MIT License. Read the source at https://github.com/ztrek7/mute-on-x and see https://www.hoosiergeekworks.com/apps/mute-on-x for verification instructions.
 
-Mute on X lets you mute a word you choose and optionally hide feed posts by account location, language, content formatting, repetition, or explicit bait patterns. The context-menu permission supplies the mute command. Storage keeps the filter switches, block counts, paced-request timestamps, and location results described in the privacy policy. Page scripts run on https://x.com/. The mute command uses the current document’s X session and CSRF cookie to send the selected term and options to X. The optional country filter also uses that session and cookie to retrieve location labels from X. The extension does not operate its own collection service.
+## Single purpose and permissions
+
+Mute on X helps you control what you see on X by reviewing selected words for muting and applying optional feed filters. Context menus provide the review command. Storage keeps preferences, trusted handles, counts, request limits and optional cached location results. Page scripts on https://x.com/ capture your selection, prefill the form, read posts and apply the filters. Optional country checks use your existing X session and the ct0 cookie as a CSRF header to request account labels from X. No remote executable code, advertising or developer-operated collection service is used.

@@ -1,11 +1,19 @@
 const menuId = "mute-on-x";
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({
-    id: menuId, title: "Mute on X", contexts: ["page", "link", "selection", "editable"],
+// Unpacked upgrades may skip onInstalled or discard the saved menu.
+// Reconcile this one item on startup without changing any X settings.
+async function ensureMenu() {
+  const item = {
+    title: "Mute on X — review and save…", contexts: ["page", "link", "selection", "editable"],
     documentUrlPatterns: ["https://x.com/*"]
-  });
-});
+  };
+  try {
+    await chrome.contextMenus.update(menuId, item);
+  } catch {
+    chrome.contextMenus.create({id: menuId, ...item});
+  }
+}
+void ensureMenu();
 
 const nativeFormUrl = "https://x.com/settings/add_muted_keyword";
 const nativeFormTerms = new Map();
@@ -15,7 +23,7 @@ const nativeFormTerms = new Map();
 async function openNativeForm(source, term) {
   const form = await chrome.tabs.create({windowId: source.windowId, active: true, url: "about:blank"});
   const timeout = setTimeout(() => nativeFormTerms.delete(form.id), 30_000);
-  nativeFormTerms.set(form.id, {term, timeout});
+  nativeFormTerms.set(form.id, {term, timeout, expires: Date.now() + 30_000});
   try {
     await chrome.tabs.update(form.id, {url: nativeFormUrl});
   } catch (error) {
@@ -36,7 +44,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       sender.url !== nativeFormUrl || sender.frameId !== 0 || !sender.tab) return;
   const pending = nativeFormTerms.get(sender.tab.id);
   clearNativeTerm(sender.tab.id);
-  respond(pending?.term ?? null);
+  respond(pending?.expires > Date.now() ? pending.term : null);
 });
 
 async function handleMenu(info, tab) {
