@@ -1,6 +1,6 @@
 # Mute on X distribution
 
-Use [the build and verification instructions](../DEVELOPING.md#package) to generate the unsigned ZIP and SHA-256 sidecar. The [privacy notice](listing/privacy.html) describes the 2.0.0 release. The [hosted policy](https://www.hoosiergeekworks.com/apps/mute-on-x/privacy) also covers users of the previous release. Review the [store privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) whenever data handling changes.
+Use [the build and verification instructions](../DEVELOPING.md#package) to generate the unsigned ZIP and SHA-256 sidecar. The [privacy notice](listing/privacy.html) describes the 2.0.1 release. The [hosted policy](https://www.hoosiergeekworks.com/apps/mute-on-x/privacy) also covers users of the previous release. Review the [store privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) whenever data handling changes.
 
 ## Listing description
 

@@ -14,6 +14,48 @@ module.exports = async ({source,observer,until,visits},scenario) => {
   const link = '<a href="https://example.org/news">example.org/news</a>';
   await source.goto("https://x.com/home");
   await source.bringToFront();
+  if (scenario === "visibility") {
+    // Inactive timelines can stay mounted alongside the current one.
+    const concealed = '<section hidden>' + row(901,"A quiet afternoon.","local") + '</section>' +
+      '<section style="display:none">' + row(902,"A morning update.","town") + '</section>';
+    await mount(concealed + row(903,"Reply YES","sam"));
+    await settings({hideEngagementBait:true,usOnly:true});
+    await until(() => source.locator(".p903").isHidden(),"visible prompt filtered");
+    await source.waitForTimeout(400);
+    assert.deepEqual(visits.map(v=>v.name), [], "hidden timelines need no country lookups");
+    const hint = source.locator("[data-mox-empty-feed]");
+    assert.ok(await hint.isVisible(), "empty feed recovery ignores hidden timelines");
+    await source.locator("section[hidden]").evaluate(el=>el.hidden=false);
+    await until(() => visits.length===1,"revealing a post starts its country check");
+    assert.equal(visits[0].name,"local");
+    await expect("901");
+    await until(() => hint.isHidden(),"recovery dismissed on reveal");
+
+    await settings({hideEngagementBait:false});
+    await mount(row(906,"Local update.","maple").replace("<article",'<article aria-hidden="true"'));
+    await source.waitForTimeout(1600);
+    assert.deepEqual(visits.map(v=>v.name),["local"]);
+    await source.locator(".p906").evaluate(el=>el.removeAttribute("aria-hidden"));
+    await until(() => visits.length===2,"country check after aria-hidden removal");
+    assert.equal(visits[1].name,"maple");
+    await expect("");
+    await until(async()=>await observer.locator("#blockedNow").textContent()==="2","confirmed country counted");
+
+    await settings({usOnly:false,hideEngagementBait:true});
+    await mount(row(904,"Reply YES").replace("<article",'<article aria-hidden="true"')+row(905,"A new post."));
+    await source.waitForTimeout(200);
+    assert.equal(await observer.locator("#blockedNow").textContent(),"2");
+    await source.locator(".p904").evaluate(el=>el.removeAttribute("aria-hidden"));
+    await expect("905");
+    await until(async()=>await observer.locator("#blockedNow").textContent()==="3","revealed prompt counted once");
+    // A display:contents parent has no box even when its children are shown.
+    await mount('<section style="display:contents">'+row(907,"Reply YES")+'</section>'+row(908,"The finale."));
+    await expect("908");
+    await source.locator(".p908").evaluate(el=>el.append(" Again."));
+    await expect("908");
+    console.log("PASS inactive timelines, country checks, empty recovery and revealed rows");
+    return;
+  }
   if (scenario === "profile") {
     await settings({hideAlertHeadlines:true,hideNameFlag:true,hideRepeatedText:true,hideEngagementBait:true,
       hideWithheldPayoff:true,hideAllCaps:true,broadFormatting:true,hideRepeatShares:true});

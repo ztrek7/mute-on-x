@@ -8,6 +8,20 @@
   const postContent =
     "a[href*=\"/status/\"],[data-slot=\"embedded-tweet-frame\"],[data-testid=\"tweetText\"],div.whitespace-pre-wrap[dir=\"auto\"]";
   const candidate = "article:is([data-testid=\"tweet\"],:has(" + postContent + ")):not(article article),[role=link][data-href*='/status/'] > article:not(article article)";
+  // Inactive timelines can stay mounted. Ignore their authors, source keys and
+  // rows, but keep evaluating posts that our own layout currently collapses.
+  function activeArticle(article) {
+    if (article.closest('[hidden],[aria-hidden="true"]')) return false;
+    const collapsed = article.closest("[data-mox-hide]");
+    // display:contents has no box of its own. Check the first real container.
+    let box = collapsed?.parentElement || article;
+    while (box && !box.checkVisibility()) {
+      if (getComputedStyle(box).display !== "contents") return false;
+      box = box.parentElement;
+    }
+    return !!box;
+  }
+
   const seenShares = new Map();
   let priorFeed = new WeakMap();
   let shareScope, pausedHere = false;
@@ -31,7 +45,7 @@
       const {id, share} = row.post;
       if (!id) continue;
       if (!mounted.has(id)) mounted.set(id, new Set());
-      if (row.hide || row.pending || row.concealed) continue;
+      if (row.hide || row.pending) continue;
       const keys = mounted.get(id);
       keys.add("post:" + id);
       if (share) keys.add(share.key);
@@ -42,7 +56,7 @@
     const copies = new Set(), provisional = new Set();
     for (const row of rows) {
       const {id, share} = row.post;
-      if (!id || row.hide || row.concealed) continue;
+      if (!id || row.hide) continue;
       if (copies.has(id) && !row.trusted) {
         // One post mounted twice is not a second blocked post.
         row.hide = true;
@@ -106,7 +120,7 @@
       if (record.attributeName === "hidden" || record.attributeName === "aria-hidden") {
         if (owner) {
           const affectsStyle = checksPostStyle() && feedPosts.containsBodyText(target);
-          const rowVisibility = owner === target && record.attributeName === "hidden";
+          const rowVisibility = owner === target;
           if (!checksAuthorName() && !rowVisibility && !affectsStyle && !(settings.hideNonEnglish && feedPosts.visibilityAffectsLanguage(target))) continue;
         } else {
           const spacer = !target.childElementCount && target.parentElement?.hasAttribute("data-mox-compact");
@@ -561,7 +575,7 @@
     const gate = activePause(now);
     let shown = 0, confirmedUs = 0, detecting = false;
     let next, waiting = 0, unchecked = 0, pausedRows = 0, unavailable = 0, other = 0, expiry = gate?.until ?? Infinity;
-    const posts = enabled ? document.querySelectorAll(candidate) : [];
+    const posts = enabled ? [...document.querySelectorAll(candidate)].filter(activeArticle) : [];
     const decisions = new Map(), rows = [], reasons = new Set();
     const pending = new Map();
     const handles = new Set();
@@ -575,7 +589,7 @@
 
       const allowed = trusted.has(post.outerAuthor);
       if (allowed) {
-        rows.push({article, post, hide:false, trusted:true, concealed:!!article.closest('[hidden],[aria-hidden="true"]')});
+        rows.push({article, post, hide:false, trusted:true});
         continue;
       }
       let reason = post.styleReason;
@@ -617,9 +631,7 @@
         else if (settings.hideUnverified && unverified) reason = "hideUnverified";
         hide = otherCountry || (settings.hideUnverified && (missing || unresolved !== -1));
       }
-      const concealed = (hide || settings.hideRepeatShares) && (article.closest('[hidden],[aria-hidden="true"]') ||
-        (!article.closest("[data-mox-hide]") && !article.checkVisibility()));
-      rows.push({article,post,hide:hide && !concealed, reason:concealed ? null : reason, pending:awaiting, concealed});
+      rows.push({article,post,hide,reason,pending:awaiting});
     }
     if (settings.hideRepeatShares && rows.length) resolveShares(rows);
     for (const {article,post,hide,reason} of rows) {

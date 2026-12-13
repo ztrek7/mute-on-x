@@ -1,6 +1,6 @@
 # Mute on X
 
-**[Download Mute on X 2.0.0 for Brave or Chromium](https://github.com/ztrek7/mute-on-x/releases/download/v2.0.0/mute-on-x-2.0.0.zip)**
+**[Download Mute on X 2.0.1 for Brave or Chromium](https://github.com/ztrek7/mute-on-x/releases/download/v2.0.1/mute-on-x-2.0.1.zip)**
 
 1. Download the ZIP and unzip it into a folder you’ll keep.
 2. Open `brave://extensions` in Brave or `chrome://extensions` in Chromium. Turn on **Developer mode**.
@@ -11,7 +11,7 @@
 
 Check the installed version in the browser’s extension manager. Store updates may arrive later than GitHub releases. Avoid enabling multiple copies at once.
 
-## Using version 2.0.0
+## Using version 2.0.1
 
 - Open **Feed filters** from the extension icon. New installations start with all filters off. Existing preferences carry over, including the opening-only rule for previously enabled all-caps filtering. The checkboxes hide posts locally. They never mute an account or change your X settings.
 - For local-only feed filtering leave **Non-US accounts** off. The country filter is independent of language and sends author handles to X when enabled.
@@ -34,6 +34,8 @@ Check the installed version in the browser’s extension manager. Store updates 
 **Non-US accounts** hides a row when X’s About label places its author or a quoted author outside the US. Missing, uncertain and pending results stay visible unless **Also hide unverified locations** is enabled. Strict mode can temporarily empty a cold feed. US labels and aliases match. Other recognized countries or territories, including Puerto Rico, are classified separately. A broad region can be unknown. [X infers this label from aggregate IP addresses](https://help.x.com/en/managing-your-account/how-to-change-country-settings). It does not establish citizenship or a particular post’s location.
 
 Country checks use a read-only GET to X’s web-client About operation with the existing session, limited to x.com or api.x.com. These routes may change or be denied. The [profile location](https://docs.x.com/x-api/fundamentals/data-dictionary) is free text. The [public Mutes endpoints](https://docs.x.com/x-api/users/mutes/introduction) cover accounts. Review [X’s automation rules](https://help.x.com/en/rules-and-policies/x-automation) before using web-client lookups. Rate limits do not guarantee authorization.
+
+Posts in hidden timelines are skipped until they appear. This keeps them out of country checks and the count of visible posts used for empty-feed recovery.
 
 The initial demand window covers 16 nearby checks. Reading gestures or **Check more posts** renew it. One lookup is reserved at a time, at least 1.5 seconds apart, with 96 reservations per rolling hour in each regular or private partition. Denials and changed responses pause checks. Rate limiting pauses them for at least 15 minutes or a longer visible server deadline. A missing label normally lasts ten minutes in session memory and a transient failure two minutes. Known results can be reused for 30 minutes by handle or 24 hours with matching numeric identity. Anonymous viewers use document-scoped results. See the [privacy notice](distribution/listing/privacy.html).
 

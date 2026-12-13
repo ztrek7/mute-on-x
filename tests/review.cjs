@@ -27,7 +27,7 @@ exports.serveReview = (req, res, visits) => {
 };
 
 exports.runReview = async ({source, observer, until, visits, restart}, scenario) => {
-  if (["regression", "profile", "controls"].includes(scenario)) return require("./regression.cjs")({source, observer, until, visits}, scenario);
+  if (["regression", "profile", "controls", "visibility"].includes(scenario)) return require("./regression.cjs")({source, observer, until, visits}, scenario);
   if (scenario === "author-names") {
     await observer.locator("#author > summary").click();
     return require("./author-names.cjs")({source, observer, until});

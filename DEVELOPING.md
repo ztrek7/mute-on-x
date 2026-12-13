@@ -19,6 +19,7 @@ For the actual browser menu and worker wakeup, run `npm run test:native` on Linu
 ```sh
 node tests/fixture.cjs --review=regression
 node tests/fixture.cjs --review=controls
+node tests/fixture.cjs --review=visibility
 node tests/fixture.cjs --review=author-names
 node tests/fixture.cjs --review=blocked-stats
 node tests/fixture.cjs --review=profile
